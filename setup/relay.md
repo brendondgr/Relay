@@ -7,7 +7,8 @@ summary = "LLM Relay: one OpenAI-compatible endpoint for every chat model, local
 gpu = false
 disk_gb = 0.35
 needs = ["uv"]
-after = []
+after = []                     # not opencode, though the relay starts after it: OpenCode is optional (setup `after` brings a setup along)
+recommended = true   # offered first for chat (GAIFA capability-enablement 1.4)
 check = "gaifa check relay --start"
 
 [[steps]]
@@ -21,6 +22,8 @@ tested = ["linux"]
 -->
 
 # LLM Relay: setup
+
+**The easy way:** paste the text of `gaifa setup --prompt relay` into your coding agent (Claude Code, Codex): it reads this doc, runs the same commands and checks, and can fix what goes wrong. Or run `gaifa setup relay` yourself.
 
 The format is in [docs/mods.md §9](../../../docs/mods.md#9-setup-docs).
 
@@ -156,7 +159,7 @@ Expect `201` with the endpoint (`"kind": "remote_direct"`, `"has_key": true`, `"
 
 `.env.example` also lists `OPENCODE_PROJECT_DIR` and `OPENCODE_API_KEY`: those are read by the opencode mod, from its own `.env`, not by the relay. The rest (routing, retention, the proxy) is set on the page and kept in the database.
 
-## Check it works
+## Check
 
 ```bash
 gaifa check relay --start
@@ -168,7 +171,7 @@ Starts the relay if it's stopped (a stopped mod's live checks are skipped), then
 curl -s http://127.0.0.1:7000/api/s/relay/health
 ```
 
-Expect `{"status":"ok","version":"0.4.2","uptime_s":…}`.
+Expect `{"status":"ok","version":"0.4.2","uptime_s":…}` (seen on 2026-11-16).
 
 ```bash
 curl -s http://127.0.0.1:7000/api/s/relay/v1/models
@@ -189,6 +192,18 @@ cd services/relay/web/backend && .venv/bin/python -m pytest -q
 ```
 
 Expect `189 passed` (2026-10-21).
+
+## When it fails
+
+| What you see | What to check | The fix |
+|---|---|---|
+| `/v1/models` lists only `auto`; Chat has no model | `curl -s "$(gaifa url api/s/relay/admin/endpoints)"` (no endpoint, or none `healthy`) | add a server in Settings → LLMs (a provider key or a URL), start an lcpp instance, or `gaifa setup opencode` |
+| an endpoint's `health` is `failed` | its row in Settings → LLMs (the error), `gaifa logs relay` | a cloud server: Key… with a working key; a local one: start its engine (`gaifa start lcpp`) |
+| the `agent` endpoint is missing | `gaifa status` (opencode stopped when the relay started) | `gaifa start opencode`, then `gaifa restart relay` |
+| the relay's page is blank | `ls services/relay/web/frontend/dist` | build the frontend (Install above), then reload |
+| `gaifa status` shows relay `not set up` | `ls services/relay/web/backend/.venv` | `gaifa setup relay` (or the Set up dialog) |
+| `gaifa status` shows relay `failed` | `gaifa logs relay` (the last lines say why; port 4000 taken?) | fix what the log names, then `gaifa start relay`; still failing: `gaifa setup --prompt relay` for your coding agent |
+| relay is off (Settings → Services shows its switch off) | Settings → Services | turn its switch on, or ask GAIFA's agent to turn it on |
 
 ## What to look for
 

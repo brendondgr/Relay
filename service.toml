@@ -51,3 +51,6 @@ hide = ["GET /", "GET /assets/*", "GET /_astro/*", "GET /admin/hub/*"]
 [tools]
 relay_stats = { op = "GET /admin/stats/summary", description = "Requests, tokens, latency and error rate over a window (1h, 24h, 7d, 30d)" }
 list_endpoints = { op = "GET /admin/endpoints", description = "The relay's upstream endpoints with health and routing share" }
+
+[agent]
+provides = "reach chat models: local engines and your provider keys"   # what it lets the agent do, completing "I can't …" (GAIFA capability-enablement 1.4)
