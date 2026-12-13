@@ -51,7 +51,7 @@ function liveFeed(ctx, onSnap, cleanups) {
       if (!snap) return;
       const u = JSON.parse(e.data), s = snap.series, last = s[s.length - 1];
       if (u.point) { if (last && last[0] === u.point[0]) s[s.length - 1] = u.point; else { s.push(u.point); if (s.length > 300) s.shift(); } }
-      Object.assign(snap, { in_flight: u.in_flight, active: u.active, waiting: u.waiting, requests_total: u.requests_total });
+      Object.assign(snap, { in_flight: u.in_flight, active: u.active, waiting: u.waiting, requests_total: u.requests_total, written: u.written ?? snap.written, endpoints: u.endpoints ?? snap.endpoints });
       show();
     };
     es.onerror = startPoll;
@@ -74,7 +74,8 @@ function dashboardTab(el, ctx, cleanups) {
     h('span', { style: `font-family:${MONO};font-size:20px;font-weight:600;color:${tone || 'var(--tx,#E6EAF2)'}` }, value),
     sub ? h('span', { style: 'font-size:11px;color:var(--mut,#8A94A6)' }, sub) : null);
 
-  async function loadKpis() {
+  async function loadKpis(quiet = false) {
+    if (!quiet) { kpis.style.opacity = '.4'; kpis.style.transition = 'opacity .15s'; }
     try {
       const s = (await ctx.call('GET', '/admin/stats/summary', { query: q() })).json;
       kpis.replaceChildren(
@@ -84,14 +85,24 @@ function dashboardTab(el, ctx, cleanups) {
         tile('Latency p50', s.latency_ms.p50 == null ? '—' : `${(s.latency_ms.p50 / 1000).toFixed(2)} s`, s.latency_ms.p95 == null ? '' : `p95 ${(s.latency_ms.p95 / 1000).toFixed(2)} s`),
         tile('Tokens / s', s.tokens_per_sec.p50 == null ? '—' : String(Math.round(s.tokens_per_sec.p50)), 'p50 per reply'),
         tile('Error rate', `${(s.error_rate * 100).toFixed(1)}%`, '', s.error_rate > 0.1 ? 'var(--rd,#F85149)' : null));
-    } catch (e) { kpis.replaceChildren(ui.badge(errText(e), 'red')); }
+    } catch (e) { if (!quiet) kpis.replaceChildren(ui.badge(errText(e), 'red')); }
+    finally { if (!quiet) kpis.style.opacity = '1'; }
   }
   const concProps = s => ({ t: s.series.map(p => p[0] / 1000), series: [{ label: 'In flight (peak per second)', values: s.series.map(p => p[1]) }], type: 'area', unit: 'count', height: 140, label: 'Concurrency' });
   const conc = chart(charts.AreaChart, { t: [], series: [], height: 140, state: 'loading' });
   cleanups.push(conc.unmount);
+  // Charts and tiles are re-read when the relay has written new requests (the feed's `written`), at most every
+  // 2 s, quietly: the old chart stays until the new answer (relay-performance 7.5). A window change shows loading.
+  let written = null, lastReload = 0, pending = null;
+  const reload = () => { pending = null; lastReload = Date.now(); loadKpis(true); cards.forEach(c => c.reload()); };
+  const soon = () => { if (!pending) pending = setTimeout(reload, Math.max(0, lastReload + 2000 - Date.now())); };
+  cleanups.push(() => clearTimeout(pending));
   liveFeed(ctx, s => {
     live.textContent = `${s.in_flight} in flight · ${s.active ?? 0} active · ${s.waiting ?? 0} waiting`;
     conc.update(concProps(s));
+    const w = s.written?.requests;
+    if (w != null && written != null && w !== written) soon();
+    if (w != null) written = w;
   }, cleanups);
 
   const tokens = chartCard({
@@ -124,7 +135,7 @@ function dashboardTab(el, ctx, cleanups) {
       ui.button('Native dashboard ↗', () => window.open(ctx.service.native_ui || 'http://127.0.0.1:4000/', '_blank'), { small: true, kind: 'ghost' })),
     kpis, grid));
   loadKpis();
-  every(loadKpis, 30000, cleanups);
+  every(() => { if (Date.now() - lastReload > 55000) reload(); }, 60000, cleanups);  // the safety net
 }
 
 // ------------------------------------------------------------------ Requests
