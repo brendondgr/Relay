@@ -11,10 +11,11 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI
 
 from app import __version__
 from app.config import Config, OpenCodeConfig, config, opencode_config
+from app.core.cors import DynamicCors
 from app.core.logging import get_logger, setup_logging
 from app.db import Database
 from app.routes import (
@@ -170,24 +171,12 @@ def create_app(cfg: Config | None = None,
         recover_after=cfg.recover_after)
     app.state.stats = StatsService(app.state.db, app.state.live)
 
-    @app.middleware("http")
-    async def cors_and_access_log(request: Request, call_next):
-        # Dynamic CORS honoring the live "allow_cors" setting; admin/stats
-        # traffic is same-origin so this mainly serves /v1 browser clients.
-        if request.method == "OPTIONS" and app.state.settings.current.allow_cors:
-            return Response(status_code=204, headers=_cors_headers())
-        response = await call_next(request)
-        if app.state.settings.current.allow_cors:
-            for k, v in _cors_headers().items():
-                response.headers.setdefault(k, v)
-        return response
-
-    def _cors_headers() -> dict:
-        return {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Admin-Token",
-        }
+    # Dynamic CORS honoring the live "allow_cors" setting; admin/stats traffic
+    # is same-origin so this mainly serves /v1 browser clients. A plain ASGI
+    # middleware, not ``@app.middleware("http")``: Starlette's BaseHTTPMiddleware
+    # pipes every streamed chunk through an extra anyio memory stream and task,
+    # which was the largest single cost per SSE event under load.
+    app.add_middleware(DynamicCors, enabled=lambda: app.state.settings.current.allow_cors)
 
     @app.get("/health")
     async def health() -> dict:

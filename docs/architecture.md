@@ -80,7 +80,7 @@ failover may land on an endpoint running a different model.
 
 | Subsystem | Module | Notes |
 | --- | --- | --- |
-| App wiring / lifespan | `app/main.py` | boots telemetry writer, health prober, tunnel supervisor, housekeeping; dynamic CORS middleware; serves frontend dist |
+| App wiring / lifespan | `app/main.py` (+ `app/core/cors.py`) | boots telemetry writer, health prober, tunnel supervisor, housekeeping; dynamic CORS as a raw ASGI middleware (Starlette's `BaseHTTPMiddleware` re-streamed every chunk through an extra channel); serves frontend dist |
 | Config | `app/config.py` | pydantic-settings; `RELAY_*` and `OPENCODE_*` env vars, repo-root `.env`; boot-time values only |
 | Runtime settings | `app/services/settings_store.py` | DB-backed mutable toggles |
 | Logging | `app/core/logging.py` | rotating file + console, JSON lines |

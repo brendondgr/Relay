@@ -605,8 +605,11 @@ class ProxyService:
         keep_bodies = self.settings.current.log_bodies
 
         async def tee():
-            tail = b""
-            body_buf = b""
+            # Grown in place and trimmed only once twice the limit: slicing a
+            # fresh 64 KB copy on every SSE event was a measurable share of the
+            # relay's CPU per token under load.
+            tail = bytearray()
+            body_buf = bytearray()
             chunk_count = 0
             error: str | None = None
             try:
@@ -614,9 +617,13 @@ class ProxyService:
                     if record.ttft_ms is None:
                         record.ttft_ms = (time.perf_counter() - t0) * 1000
                         self.live.set_ttft(record.id, record.ttft_ms)
-                    tail = (tail + chunk)[-_TAIL_LIMIT:]
+                    tail += chunk
+                    if len(tail) > 2 * _TAIL_LIMIT:
+                        del tail[:-_TAIL_LIMIT]
                     if keep_bodies:
-                        body_buf = (body_buf + chunk)[-4 * _TAIL_LIMIT:]
+                        body_buf += chunk
+                        if len(body_buf) > 8 * _TAIL_LIMIT:
+                            del body_buf[:-4 * _TAIL_LIMIT]
                     # cheap live progress: count SSE events in this chunk
                     chunk_count += chunk.count(b"data:")
                     self.live.bump(record.id, chunk_count)
@@ -631,8 +638,8 @@ class ProxyService:
                 await resp.aclose()
                 self.finish(record.id)
                 self._finalize_stream(
-                    resp, endpoint, record, t0, tail, body_buf,
-                    chunk_count, error)
+                    resp, endpoint, record, t0, bytes(tail[-_TAIL_LIMIT:]),
+                    bytes(body_buf[-4 * _TAIL_LIMIT:]), chunk_count, error)
 
         headers = {
             k: v for k, v in resp.headers.items()

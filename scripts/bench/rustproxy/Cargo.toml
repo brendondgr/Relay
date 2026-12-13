@@ -1,0 +1,16 @@
+[package]
+name = "rustproxy"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "macros", "time"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
