@@ -47,15 +47,20 @@ is hidden**.
 
 | Source | Interval | Owner |
 | --- | --- | --- |
-| `/admin/stats/live/stream` | pushed, ≤ 4/s while anything changes (`/admin/stats/live` at 2s only while the stream is down) | `App.tsx` via `hooks/useLive.ts` |
+| `/admin/stats/live/stream` | pushed, ≤ 10/s while anything changes (`/admin/stats/live` at 2s only while the stream is down) | `App.tsx` via `hooks/useLive.ts` |
 | `/admin/endpoints` | 5s | `App.tsx` |
 | `/admin/proxy` | 30s | `App.tsx` |
 | `/admin/stats/recent` | 1.5s | `Requests.tsx` |
 | `/admin/endpoints/tunnel-sessions` | 1.5s | `Endpoints.tsx` |
-| windowed stats (`summary`, `volume`, `tokens/*`, `by-endpoint`) | on range/detail change | `Dashboard.tsx` |
+| windowed stats (`summary`, `volume`, `tokens/*`, `by-endpoint`) | on range/detail change (a spinner until it answers), when the feed's `written.requests` moves (at most every 1 s for 1H up to 5 s for 1Y), and every 15–60 s as a safety net | `Dashboard.tsx` via `hooks/useStats.ts` |
 
 Endpoint pool and live concurrency are polled once in the shell and passed
-down, so screens don't duplicate those requests.
+down, so screens don't duplicate those requests. The windowed stats follow the
+data, not a clock: the live feed's `written` totals move only once new rows
+(and their rollups) are committed, so a re-read then is never early, and a
+quiet relay is barely asked. The KPI tiles add what was written since their
+last read, so they move the moment a request is recorded. An answer for a
+range the user already left is dropped (`useStats`, `usePoll`).
 
 Stats responses are ECharts `dimensions`/`source` payloads; the option
 builders in `src/lib/chartOptions.ts` bind them without reshaping.

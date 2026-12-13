@@ -65,7 +65,10 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
 - **TypeScript/React**: inline style objects, shared values from
   `src/lib/styles.ts`. No Tailwind, no component library. Poll with
   `usePoll`, never a hand-rolled `setInterval`; what must be live is pushed
-  (`useLive`, the `/admin/stats/live/stream` feed). UI actions should call
+  (`useLive`, the `/admin/stats/live/stream` feed), and windowed stats use
+  `useStats` (re-read when the feed's `written` moves, a loading state per
+  range). `EChart` takes `loading`/`error`/`resetKey`: a chart never shows the
+  range you left as if it were the new one. UI actions should call
   `log.*` so they land in the backend log stream.
 - Screens are one module each. ~850 lines is the ceiling — extract before
   exceeding it (`Endpoints.tsx` shed its add/edit forms into

@@ -14,7 +14,12 @@ index.astro → Base.astro (fonts, global CSS, keyframes, hover classes)
     │                        /admin/stats/live/stream, polling at 2s only while
     │                        the stream is down); passes them down
     ├── screens/Dashboard.tsx   range + detail + layout controls, KPI row,
-    │                           chart grid, by-endpoint breakdown
+    │                           chart grid, by-endpoint breakdown; windowed
+    │                           stats through hooks/useStats.ts (re-read when
+    │                           rows are written, spinner while a range loads)
+    ├── LiveConcurrency.tsx     the live concurrency panel: 1-minute view from
+    │                           every pushed update, 5-minute from the relay's
+    │                           series, a window that follows the clock (useNow)
     ├── screens/Requests.tsx    filter chips, search, expandable request table
     │                           (polls /admin/stats/recent at 1.5s)
     ├── screens/Endpoints.tsx   endpoint cards, test, set-active, inline
