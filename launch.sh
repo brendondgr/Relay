@@ -113,7 +113,7 @@ fi
 
 say "starting relay on $RELAY_HOST:$RELAY_PORT"
 (cd "$ROOT/web/backend" && exec uv run uvicorn app.main:app \
-  --host "$RELAY_HOST" --port "$RELAY_PORT") &
+  --host "$RELAY_HOST" --port "$RELAY_PORT" --backlog 4096 --no-access-log) &
 pids+=("$!")
 wait_for "http://127.0.0.1:$RELAY_PORT/health" "relay"
 say "relay healthy"

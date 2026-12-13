@@ -27,6 +27,7 @@ import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from app.core import fastjson
 from app.core.logging import get_logger
 from app.security import extract_bearer, mask_key
 from app.services.admission import AdmissionGate, Overloaded
@@ -43,6 +44,7 @@ PURPOSE_HEADER = "X-GAIFA-Purpose"
 from app.services.gpu_lease import THREAD_HEADER, GpuCancelled, GpuLeases, answer_within, lease_from
 from app.services.sse import collect_stream_text, parse_sse_tail
 from app.services.telemetry import RequestRecord
+from app.services.upstream import STREAM_ERRORS
 
 log = get_logger("proxy")
 
@@ -87,6 +89,9 @@ class ProxyService:
                  max_body_bytes: int = 8 * 1024 * 1024, facts=None,
                  cloud_requires_purpose: bool = False):
         self.http = http
+        # services/upstream.AiohttpUpstream for the openai passthrough (set by
+        # main); None sends it through ``http`` like every other adapter.
+        self.upstream = None
         self.cloud_requires_purpose = cloud_requires_purpose
         # services/model_facts.ModelFacts; None leaves every meta unknown.
         self.facts = facts
@@ -159,9 +164,6 @@ class ProxyService:
         if (want_stream and settings.inject_stream_usage and body_json is not None
                 and "stream_options" not in body_json):
             body_json["stream_options"] = {"include_usage": True}
-        if body_json is not None:
-            body_bytes = json.dumps(body_json).encode()
-
         record = RequestRecord(
             id=req_id, ts=started_ts, route=route, stream=want_stream,
             client_key=client_key,
@@ -183,6 +185,10 @@ class ProxyService:
         # if a stale model_override is rejected upstream.
         dispatch_body_json = (
             body_json if (rewrite_auto or alias_endpoint is not None) else None)
+        # Written out once here only when no attempt rewrites the model; else
+        # ``body_for`` writes it per attempt (once for the usual single try).
+        if body_json is not None and dispatch_body_json is None:
+            body_bytes = fastjson.dumps(body_json)
 
         # Count the request as in-flight the moment it is accepted — before it
         # waits on a concurrency slot or on the upstream to start answering — so
@@ -299,9 +305,9 @@ class ProxyService:
         if not body:
             return None
         try:
-            parsed = json.loads(body)
+            parsed = fastjson.loads(body)
             return parsed if isinstance(parsed, dict) else None
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except ValueError:
             return None
 
     # ---- forwarding with pre-first-byte failover -------------------------
@@ -312,21 +318,28 @@ class ProxyService:
                         pinned_model: str | None = None) -> Response:
         settings = self.settings.current
 
+        written: dict[str | None, bytes] = {}
+
         def body_for(endpoint: dict) -> bytes:
             """Rewrite model=auto to the endpoint's real model (failover may
             pick endpoints running different models, so this is per-attempt).
 
             ``pinned_model`` — the caller named a model from the endpoint's
             allowlist — short-circuits that: it is already a real id and
-            outranks the endpoint's model_override."""
+            outranks the endpoint's model_override. Each distinct model's
+            body is written once, however many attempts send it."""
             if body_json is None:
                 return body
             upstream_model = pinned_model or self.router.upstream_model(
                 endpoint["id"])
-            if not upstream_model:
-                return body
-            record.model = upstream_model
-            return json.dumps({**body_json, "model": upstream_model}).encode()
+            if upstream_model:
+                record.model = upstream_model
+            out = written.get(upstream_model)
+            if out is None:
+                out = written[upstream_model] = fastjson.dumps(
+                    {**body_json, "model": upstream_model}
+                    if upstream_model else body_json)
+            return out
 
         # Alias-pinned: the caller asked for THIS server by name; no silent
         # failover to a different one. Surface errors instead.
@@ -513,7 +526,7 @@ class ProxyService:
             return _upstream_error(504, record.error)
 
     # ---- non-streaming --------------------------------------------------
-    async def _buffered_response(self, resp: httpx.Response, endpoint: dict,
+    async def _buffered_response(self, resp, endpoint: dict,
                                  record: RequestRecord, t0: float) -> Response:
         # In-flight tracking is owned by handle(); this path just reads + closes.
         try:
@@ -599,7 +612,7 @@ class ProxyService:
                 endpoint["id"], record.error or f"HTTP {status}")
 
     # ---- streaming (SSE tee) ---------------------------------------------
-    def _stream_response(self, resp: httpx.Response, endpoint: dict,
+    def _stream_response(self, resp, endpoint: dict,
                          record: RequestRecord, t0: float) -> StreamingResponse:
         # in-flight tracking began in handle(); the tee below owns live.finish().
         keep_bodies = self.settings.current.log_bodies
@@ -628,7 +641,7 @@ class ProxyService:
                     chunk_count += chunk.count(b"data:")
                     self.live.bump(record.id, chunk_count)
                     yield chunk
-            except httpx.HTTPError as e:
+            except STREAM_ERRORS as e:
                 error = f"{type(e).__name__}: {e}"
                 raise
             except (GeneratorExit, asyncio.CancelledError):

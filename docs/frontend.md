@@ -9,8 +9,10 @@ component state. Every value on screen comes from the backend.
 index.astro → Base.astro (fonts, global CSS, keyframes, hover classes)
 └── App.tsx                  shell: sidebar nav, header (in-flight chip,
     │                        hot-swap dropdown), screen switching; polls
-    │                        endpoints (5s), live stats (2s), proxy info (30s)
-    │                        and passes them down
+    │                        endpoints (5s) and proxy info (30s); live stats
+    │                        are pushed (hooks/useLive.ts: EventSource on
+    │                        /admin/stats/live/stream, polling at 2s only while
+    │                        the stream is down); passes them down
     ├── screens/Dashboard.tsx   range + detail + layout controls, KPI row,
     │                           chart grid, by-endpoint breakdown
     ├── screens/Requests.tsx    filter chips, search, expandable request table
@@ -115,7 +117,9 @@ There is no layout B — the former "Timeline" preset was removed.
 - Toggle knobs animate `left .2s`; the hot-swap control shows a "draining"
   state before switching.
 - ECharts default animations for windowed charts; animation is disabled on
-  the live concurrency chart.
+  the live concurrency chart, which redraws on every pushed update (up to 4 a
+  second), with minute ticks and a y-axis that grows past `max_concurrency`
+  when requests queue.
 
 ## Charts
 

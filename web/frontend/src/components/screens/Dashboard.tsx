@@ -287,6 +287,7 @@ export default function Dashboard({ live, endpoints }: Props) {
                 {live?.in_flight ?? 0}
                 <span style={{ font: `400 10px ${MONO}`, color: C.textDim }}>
                   {' '}/ {live?.max_concurrency ?? 18} max
+                  {live?.waiting ? ` · ${live.waiting} waiting` : ''}
                 </span>
               </span>
             </div>

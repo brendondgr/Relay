@@ -1,7 +1,7 @@
 // LLM Relay (relay) page inside GAIFA: Dashboard, Requests, Endpoints, Tunnels and Connect
 // (design brief Part B2). Calls DashLLM's own admin API through ctx.call; its ECharts-shaped
 // `{dimensions, source}` datasets are converted for the §11.6 chart components here.
-import { chartCard, charts, rh } from '/mod-charts.js';
+import { chart, chartCard, charts, rh } from '/mod-charts.js';
 import { requireRunning, segmented, header, panel, columns, stat, store, fmtSecs, MONO } from '/mod-kit.js';
 
 const WINDOWS = ['1h', '24h', '7d', '30d'];
@@ -34,6 +34,32 @@ const toTs = label => {
 };
 const every = (fn, ms, cleanups) => { const t = setInterval(() => { if (!document.hidden) fn(); }, ms); cleanups.push(() => clearInterval(t)); };
 
+/** Live concurrency, pushed (relay's /admin/stats/live/stream, at most 4 events a second while anything
+ *  moves): `snapshot` first, then counters plus the newest one-second point, which replaces the last
+ *  point when its time matches. Polls /admin/stats/live while the stream is down (the demo hub, an old
+ *  relay); EventSource keeps retrying. onSnap(snapshot) runs only while the page is visible. */
+function liveFeed(ctx, onSnap, cleanups) {
+  let snap = null, poll = null, es = null;
+  const show = () => { if (snap && !document.hidden) onSnap(snap); };
+  const fetchOnce = async () => { try { snap = (await ctx.call('GET', '/admin/stats/live')).json; show(); } catch { /* shown by the next one */ } };
+  const startPoll = () => { if (poll) return; fetchOnce(); poll = setInterval(() => { if (!document.hidden) fetchOnce(); }, 3000); };
+  const stopPoll = () => { clearInterval(poll); poll = null; };
+  try {
+    es = new EventSource(`/api/s/${ctx.service?.id || 'relay'}/admin/stats/live/stream`);
+    es.addEventListener('snapshot', e => { snap = JSON.parse(e.data); stopPoll(); show(); });
+    es.onmessage = e => {
+      if (!snap) return;
+      const u = JSON.parse(e.data), s = snap.series, last = s[s.length - 1];
+      if (u.point) { if (last && last[0] === u.point[0]) s[s.length - 1] = u.point; else { s.push(u.point); if (s.length > 300) s.shift(); } }
+      Object.assign(snap, { in_flight: u.in_flight, active: u.active, waiting: u.waiting, requests_total: u.requests_total });
+      show();
+    };
+    es.onerror = startPoll;
+  } catch { startPoll(); }
+  document.addEventListener('visibilitychange', show);
+  cleanups.push(() => { es?.close(); stopPoll(); document.removeEventListener('visibilitychange', show); });
+}
+
 // ------------------------------------------------------------------ Dashboard
 function dashboardTab(el, ctx, cleanups) {
   const { ui } = ctx, h = ui.h;
@@ -60,9 +86,13 @@ function dashboardTab(el, ctx, cleanups) {
         tile('Error rate', `${(s.error_rate * 100).toFixed(1)}%`, '', s.error_rate > 0.1 ? 'var(--rd,#F85149)' : null));
     } catch (e) { kpis.replaceChildren(ui.badge(errText(e), 'red')); }
   }
-  async function loadLive() {
-    try { const l = (await ctx.call('GET', '/admin/stats/live')).json; live.textContent = `${l.in_flight} in flight · ${l.active ?? 0} active · ${l.waiting ?? 0} waiting`; } catch { live.textContent = ''; }
-  }
+  const concProps = s => ({ t: s.series.map(p => p[0] / 1000), series: [{ label: 'In flight (peak per second)', values: s.series.map(p => p[1]) }], type: 'area', unit: 'count', height: 140, label: 'Concurrency' });
+  const conc = chart(charts.AreaChart, { t: [], series: [], height: 140, state: 'loading' });
+  cleanups.push(conc.unmount);
+  liveFeed(ctx, s => {
+    live.textContent = `${s.in_flight} in flight · ${s.active ?? 0} active · ${s.waiting ?? 0} waiting`;
+    conc.update(concProps(s));
+  }, cleanups);
 
   const tokens = chartCard({
     title: 'Tokens over time', height: 170,
@@ -87,13 +117,13 @@ function dashboardTab(el, ctx, cleanups) {
   const cards = [tokens, models, latency, byHour];
   cleanups.push(...cards.map(c => c.unmount));
   const refresh = () => { loadKpis(); cards.forEach(c => c.refresh()); };
-  const grid = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px' }, ...cards);
+  const concPanel = panel(header('Concurrency · live', h('span', { style: `font-family:${MONO};font-size:11px;color:var(--mut,#8A94A6)` }, 'last 5 min')), conc);
+  const grid = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px' }, concPanel, ...cards);
   el.append(h('div', { style: 'display:flex;flex-direction:column;gap:12px;min-width:0' },
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, picker, h('span', { style: 'flex:1' }), live,
       ui.button('Native dashboard ↗', () => window.open(ctx.service.native_ui || 'http://127.0.0.1:4000/', '_blank'), { small: true, kind: 'ghost' })),
     kpis, grid));
-  loadKpis(); loadLive();
-  every(loadLive, 3000, cleanups);
+  loadKpis();
   every(loadKpis, 30000, cleanups);
 }
 

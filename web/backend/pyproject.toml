@@ -12,6 +12,8 @@ dependencies = [
     "pydantic-settings>=2.3",
     "anthropic>=1",
     "google-genai>=1",
+    "orjson>=3.10",
+    "aiohttp>=3.10",
 ]
 
 [dependency-groups]

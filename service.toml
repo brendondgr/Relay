@@ -8,7 +8,7 @@ icon = "relay"
 version = "0.4.2"
 
 [run]
-command = ["web/backend/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}"]
+command = ["web/backend/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}", "--backlog", "4096", "--no-access-log"]   # relay logs each request itself; a deep backlog so a burst waits in the kernel, not in a 1 s SYN retry (GAIFA relay-performance 1.4)
 cwd = "web/backend"
 port = 4000
 health = "/health"
@@ -47,6 +47,7 @@ hide = ["GET /", "GET /assets/*", "GET /_astro/*", "GET /admin/hub/*"]
 [api.responses]
 "POST /v1/chat/completions" = "stream"
 "POST /v1/completions" = "stream"
+"GET /admin/stats/live/stream" = "stream"
 
 [tools]
 relay_stats = { op = "GET /admin/stats/summary", description = "Requests, tokens, latency and error rate over a window (1h, 24h, 7d, 30d)" }

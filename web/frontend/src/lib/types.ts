@@ -218,7 +218,20 @@ export interface LiveSnapshot {
   waiting: number;
   /** Queue depth past which requests are shed with 429. */
   queue_limit: number;
+  /** Requests accepted since the relay started. */
+  requests_total: number;
+  /** One point a second, [start ms, peak in flight in that second]; 5 min. */
   series: [number, number][];
+}
+
+/** A message on `GET /admin/stats/live/stream` after its `snapshot` event. */
+export interface LiveUpdate {
+  in_flight: number;
+  active: number;
+  waiting: number;
+  requests_total: number;
+  /** The newest series point; replaces the last one when the time matches. */
+  point: [number, number] | null;
 }
 
 /** ECharts dataset contract: dimensions header + source rows. */

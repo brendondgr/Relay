@@ -279,10 +279,17 @@ _CLIENT_TTL = 3600.0
 _MAX_TRACKED_CLIENTS = 10_000
 
 
+# One concurrency point per second, holding that second's peak. A point per
+# request start/finish (as before) turned the chart's 240 points into the last
+# fraction of a second under load; a fixed step keeps five minutes on screen,
+# and the peak keeps a burst shorter than a second from vanishing between points.
+SERIES_STEP_MS = 1000
+
+
 class LiveTracker:
     """In-flight request registry + rolling concurrency series."""
 
-    def __init__(self, max_points: int = 240):
+    def __init__(self, max_points: int = 300):
         self.in_flight: dict[str, dict] = {}
         self.series: deque[list] = deque(maxlen=max_points)
         self.requests_total = 0
@@ -321,12 +328,14 @@ class LiveTracker:
         self._sample()
 
     def _sample(self) -> None:
-        now_ms = time.time() * 1000
+        step = int(time.time() * 1000) // SERIES_STEP_MS * SERIES_STEP_MS
         n = len(self.in_flight)
-        if self.series and self.series[-1][0] >= now_ms:
-            self.series[-1][1] = n
+        last = self.series[-1] if self.series else None
+        if last is not None and last[0] >= step:
+            if n > last[1]:
+                last[1] = n
         else:
-            self.series.append([now_ms, n])
+            self.series.append([step, n])
 
     def sample(self) -> None:
         """Periodic sampler tick (keeps the series moving when idle)."""

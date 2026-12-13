@@ -1,6 +1,7 @@
 """Read plane: ECharts-shaped aggregates the dashboard polls."""
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 router = APIRouter(prefix="/admin/stats", tags=["stats"])
 
@@ -73,6 +74,17 @@ async def live(request: Request):
     actually at an upstream versus queued, which is the difference between
     "the model server is slow" and "relay is about to start shedding".
     """
-    gate = request.app.state.proxy.gate
-    return {**request.app.state.live.snapshot(gate.max_concurrency),
-            **gate.snapshot()}
+    return request.app.state.live_feed.snapshot()
+
+
+@router.get("/live/stream")
+async def live_stream(request: Request):
+    """The same numbers as ``/live``, pushed as they change (server-sent
+    events): first an ``event: snapshot`` with the whole series, then a
+    ``data:`` message at most every 250 ms while anything moves, each with
+    ``in_flight``, ``active``, ``waiting``, ``requests_total`` and the newest
+    series ``point`` (one a second; a point with the last one's time replaces
+    it). See ``services/live_feed.py`` for why this costs the proxy nothing."""
+    return StreamingResponse(
+        request.app.state.live_feed.stream(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

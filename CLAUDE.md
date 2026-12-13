@@ -64,7 +64,8 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
   (`get_logger("<subsystem>")`) with structured `extra={"data": {...}}`.
 - **TypeScript/React**: inline style objects, shared values from
   `src/lib/styles.ts`. No Tailwind, no component library. Poll with
-  `usePoll`, never a hand-rolled `setInterval`. UI actions should call
+  `usePoll`, never a hand-rolled `setInterval`; what must be live is pushed
+  (`useLive`, the `/admin/stats/live/stream` feed). UI actions should call
   `log.*` so they land in the backend log stream.
 - Screens are one module each. ~850 lines is the ceiling — extract before
   exceeding it (`Endpoints.tsx` shed its add/edit forms into
@@ -98,7 +99,8 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
   setup script.
 - **Relay's own saturation must never look like a broken endpoint.** Three
   things enforce that and all three are load-bearing: probes have their own
-  httpx pool (`app.state.probe_http`), `PoolTimeout` is classified as
+  httpx pool (`app.state.probe_http`), `PoolTimeout` (and, on the aiohttp
+  passthrough, `upstream.py`'s own connection semaphore) is classified as
   `UpstreamSaturated` and skips `report_failure`, and only a *failing probe*
   can move an endpoint to `failed` — request failures alone stop at
   `degraded`. Each was, separately, a way for a busy relay to 503 everything
@@ -113,6 +115,19 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
   capacity, raising it lowers throughput and raises p99 — measured. Size the
   *queue* for the client count and `max_concurrency` for the model server; see
   docs/deployment.md.
+- **The `openai` passthrough runs on aiohttp, everything else on httpx.**
+  `services/upstream.py` gives aiohttp's reply the slice of `httpx.Response`
+  the tee and the buffered path read, so they stay one implementation. The
+  test fixtures set `upstream_client="httpx"` (the fakes are in-process ASGI
+  apps, which aiohttp can't reach); `test_upstream_aiohttp.py` covers the
+  aiohttp path against a real local server. A change to forwarding needs both.
+  google-genai switches itself to aiohttp once it's installed; its tests pass
+  on it.
+- **The live feed is not on the request path, and must not be.**
+  `services/live_feed.py` reads `LiveTracker` and the gate on its own 250 ms
+  clock while someone watches; the proxy never calls it. A long-lived
+  response holds up uvicorn's shutdown, so `main._close_feed_on_exit` chains
+  uvicorn's SIGTERM/SIGINT handler to end every stream first.
 - **Nothing in the request path may block the event loop.** Logging goes
   through a `QueueListener` thread, SQLite through `Database`'s own executor
   with per-thread cached readers, and `stats` uses only the `a*` wrappers. A
@@ -189,7 +204,7 @@ nothing touches the real DB, logs, or `.env`):
 
 ## Testing
 
-189 tests in `tests/backend/`, all against fake upstream ASGI apps
+About 270 tests in `tests/backend/`, all against fake upstream ASGI apps
 (`fake_upstream.py`, routed by hostname: `good` / `strict` / `opencode` /
 `flaky` / dead, plus `extra` hosts such as the model-facts fakes) — no real model server, agent server, or SSH host required.
 Tunnel lifecycle is tested with an injectable fake command, since real SSH

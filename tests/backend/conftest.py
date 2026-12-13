@@ -21,6 +21,9 @@ def cfg(tmp_path) -> Config:
         log_dir=tmp_path / "logs",
         frontend_dist=tmp_path / "no-dist",
         probe_interval=9999,  # tests drive probes manually
+        # The fakes are in-process ASGI apps behind httpx; the aiohttp client
+        # has its own tests against a real server (test_upstream_aiohttp.py).
+        upstream_client="httpx",
     )
 
 

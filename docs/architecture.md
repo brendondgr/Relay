@@ -95,7 +95,10 @@ failover may land on an endpoint running a different model.
 | Health | `app/services/health.py` | probe cadence + state feed; the probe request itself comes from the adapter |
 | Stats | `app/services/stats.py` + `app/routes/admin_stats.py` | ECharts-shaped aggregates over rollups and raw rows |
 | Rollups | `app/services/rollup.py`, `app/services/histogram.py` | hourly pre-aggregation + log-spaced percentile histograms |
-| Telemetry | `app/services/telemetry.py` | asyncio queue, off-hot-path writes, `LiveTracker`, retention pruning |
+| Telemetry | `app/services/telemetry.py` | asyncio queue, off-hot-path writes, `LiveTracker` (one concurrency point a second, its peak), retention pruning |
+| Live feed | `app/services/live_feed.py` | `GET /admin/stats/live/stream`: one publisher reads the tracker and the gate every 250 ms while someone watches, sends only changes, newest-wins per viewer; nothing on the request path. Ended on SIGTERM/SIGINT (`main._close_feed_on_exit`) so an open dashboard never holds up a restart |
+| Upstream client | `app/services/upstream.py` | aiohttp for the `openai` passthrough (`RELAY_UPSTREAM_CLIENT`); its own connection semaphore raises `UpstreamSaturated`, as httpx's `PoolTimeout` does. Probes and the SDK adapters stay on httpx |
+| JSON | `app/core/fastjson.py` | orjson on the request path (one parse, one write per request), stdlib fallback for what orjson refuses |
 | Structured tunnels | `app/services/tunnels.py` + `app/routes/admin_tunnels.py` | argv `ssh` children, supervisor with backoff, two-level test |
 | Interactive tunnels | `app/services/tunnel_sessions.py` | PTY-backed `ssh`, one session per endpoint, prompt/respond |
 | SSH config | `app/services/ssh_config.py` | reads `~/.ssh/config` via `ssh -G` to resolve real host settings |

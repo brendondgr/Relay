@@ -54,6 +54,7 @@ exists (`app/config.py` points at it explicitly), and so is the environment.
 | `RELAY_POOL_CONNECTIONS` | derived | upstream HTTP pool size; `0` derives `max_concurrency * 2 + 32` |
 | `RELAY_POOL_KEEPALIVE` | derived | idle upstream connections kept; `0` derives `max_concurrency / 2` |
 | `RELAY_POOL_TIMEOUT` | `10` | seconds to wait for a pool slot before reporting local saturation |
+| `RELAY_UPSTREAM_CLIENT` | `aiohttp` | client for the `openai` passthrough: `aiohttp` (about a third of httpx's CPU per streamed token) or `httpx`. `RELAY_POOL_KEEPALIVE` applies to httpx only |
 | `RELAY_DB_THREADS` | `8` | threads serving SQLite (its own pool, not asyncio's default executor) |
 | `RELAY_FRONTEND_DIST` | `web/frontend/dist` | built dashboard to serve |
 
@@ -75,7 +76,15 @@ not be tuned together:
   the defaults carry ~2300. Requests over the limit get `429` with a
   `Retry-After` rather than a wait nobody is still around for.
 
-Watch `active` and `waiting` on `GET /admin/stats/live`: `waiting` climbing
+Every launcher starts uvicorn with `--backlog 4096` (a burst waits in the
+kernel, not in a 1 s SYN retry) and `--no-access-log` (relay logs each request
+itself; uvicorn's line per request was more work on the event loop).
+
+Measured on one core (`scripts/bench/`, a 64 KB prompt and 300 streamed tokens
+per request): about 6–7 ms of relay CPU per stream, and 1,024 concurrent
+streams with no errors.
+
+Watch `active` and `waiting` on `GET /admin/stats/live` (or its stream, `/live/stream`): `waiting` climbing
 while `active` sits at `max_concurrency` means the upstream is the
 bottleneck, and 429s mean relay has started shedding.
 

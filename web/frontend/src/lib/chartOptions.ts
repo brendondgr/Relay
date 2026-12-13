@@ -114,8 +114,17 @@ export function concurrencyOption(
     animation: false,
     grid: { left: 34, right: 8, top: 12, bottom: 22 },
     tooltip: tooltip(),
-    xAxis: { type: 'time', ...A, splitLine: { show: false } },
-    yAxis: { type: 'value', max: maxConcurrency, ...A },
+    // One point a second over five minutes: minute ticks, and labels that
+    // would overlap are dropped rather than drawn on top of each other.
+    xAxis: {
+      type: 'time', ...A, splitLine: { show: false }, minInterval: 60_000,
+      axisLabel: { ...A.axisLabel, hideOverlap: true, formatter: '{HH}:{mm}' },
+    },
+    // In flight counts queued requests too, so it can pass the slot count.
+    yAxis: {
+      type: 'value', ...A,
+      max: (v: { max: number }) => Math.max(v.max, maxConcurrency),
+    },
     series: [{
       type: 'line', data: series, showSymbol: false, step: 'end',
       lineStyle: { color: ACCENT, width: 1.5 },

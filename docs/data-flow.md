@@ -47,7 +47,7 @@ is hidden**.
 
 | Source | Interval | Owner |
 | --- | --- | --- |
-| `/admin/stats/live` | 2s | `App.tsx` |
+| `/admin/stats/live/stream` | pushed, ≤ 4/s while anything changes (`/admin/stats/live` at 2s only while the stream is down) | `App.tsx` via `hooks/useLive.ts` |
 | `/admin/endpoints` | 5s | `App.tsx` |
 | `/admin/proxy` | 30s | `App.tsx` |
 | `/admin/stats/recent` | 1.5s | `Requests.tsx` |

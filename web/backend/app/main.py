@@ -8,6 +8,7 @@ served statically from "/".
 """
 
 import asyncio
+import signal
 from contextlib import asynccontextmanager
 
 import httpx
@@ -28,6 +29,7 @@ from app.routes import (
     v1,
 )
 from app.services.health import HealthProber
+from app.services.live_feed import LiveFeed
 from app.services.discovery import Discovery
 from app.services.model_facts import ModelFacts
 from app.services.opencode_boot import discover_models, ensure_endpoint
@@ -38,10 +40,11 @@ from app.services.stats import StatsService
 from app.services.telemetry import LiveTracker, TelemetryWriter
 from app.services.tunnel_sessions import TunnelSessionManager
 from app.services.tunnels import TunnelManager
+from app.services.upstream import AiohttpUpstream
 
 log = get_logger("app")
 
-_SAMPLE_INTERVAL = 1.5
+_SAMPLE_INTERVAL = 1.0  # one concurrency point a second (telemetry.SERIES_STEP_MS)
 _PRUNE_INTERVAL = 3600.0
 
 
@@ -58,6 +61,38 @@ async def _housekeeping(app: FastAPI) -> None:
                 await app.state.telemetry.prune(retention)
             except Exception:
                 log.exception("retention prune failed")
+
+
+def _close_feed_on_exit(feed: LiveFeed):
+    """End the dashboards' live streams the moment a stop is asked for.
+
+    uvicorn waits for every open response before it shuts down, and a live
+    stream never ends by itself, so an open dashboard would hold every restart
+    until the supervisor's kill. uvicorn's own SIGTERM/SIGINT handler is
+    chained, not replaced. Off the main thread (tests) there are no signals to
+    hook. Returns the undo.
+    """
+    loop = asyncio.get_running_loop()
+    saved: list[tuple[int, object]] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        prev = signal.getsignal(sig)
+        if not callable(prev):
+            continue
+
+        def on_exit(signum, frame, prev=prev):
+            loop.call_soon_threadsafe(feed.close)
+            prev(signum, frame)
+
+        try:
+            signal.signal(sig, on_exit)
+        except ValueError:  # not the main thread
+            break
+        saved.append((sig, prev))
+
+    def restore() -> None:
+        for sig, prev in saved:
+            signal.signal(sig, prev)
+    return restore
 
 
 @asynccontextmanager
@@ -102,6 +137,15 @@ async def lifespan(app: FastAPI):
         max_body_bytes=cfg.max_body_bytes, facts=app.state.facts,
         cloud_requires_purpose=cfg.cloud_requires_purpose)
     app.state.proxy.discovery = app.state.discovery
+    # The openai passthrough's own client (relay-performance 2.1): the same
+    # connection budget and timeouts as the httpx pool above, a fraction of
+    # its CPU per streamed token. Only that adapter uses it.
+    if cfg.upstream_client == "aiohttp":
+        app.state.proxy.upstream = AiohttpUpstream(
+            pool_max, connect_timeout=cfg.connect_timeout,
+            read_timeout=cfg.read_timeout, pool_timeout=cfg.pool_timeout)
+    app.state.live_feed = LiveFeed(app.state.live, app.state.proxy.gate)
+    restore_signals = _close_feed_on_exit(app.state.live_feed)
     app.state.tunnels = TunnelManager(app.state.db, app.state.http)
     app.state.tunnel_sessions = TunnelSessionManager()
     await app.state.telemetry.start()
@@ -138,6 +182,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.live_feed.close()
+        restore_signals()
         task.cancel()
         listing.cancel()
         await app.state.proxy.gpu.close()
@@ -149,6 +195,8 @@ async def lifespan(app: FastAPI):
         await app.state.facts.close()
         await app.state.telemetry.stop()
         await app.state.http.aclose()
+        if app.state.proxy.upstream is not None:
+            await app.state.proxy.upstream.close()
         await app.state.probe_http.aclose()
         app.state.db.close()
         log.info("relay stopped")

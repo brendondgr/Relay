@@ -66,6 +66,8 @@ def test_live_tracker_flow():
     snap = lt.snapshot(18)
     assert snap["in_flight"] == 1
     assert snap["max_concurrency"] == 18
-    assert snap["series"][-1][1] == 1
+    # Points are one a second and hold that second's peak (both were in flight).
+    assert snap["series"][-1][1] == 2
+    assert snap["series"][-1][0] % 1000 == 0
     assert lt.requests_total == 2
     assert lt.active_clients() == 1

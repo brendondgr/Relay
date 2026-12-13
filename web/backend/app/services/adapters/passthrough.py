@@ -116,14 +116,20 @@ class PassthroughAdapter(UpstreamAdapter):
         if cloud:
             body = cloud_body(body)
         dropped: list[str] = []
+        # aiohttp in production (services/upstream.py); httpx when relay runs
+        # with RELAY_UPSTREAM_CLIENT=httpx, and in tests (in-process fakes).
+        upstream = proxy.upstream
         for _ in range(4):
-            upstream_req = proxy.http.build_request(
-                request.method, url, headers=headers,
-                content=body if body else None)
-            try:
-                resp = await proxy.http.send(upstream_req, stream=True)
-            except httpx.HTTPError as e:
-                raise classify_httpx_error(e) from e
+            if upstream is not None:
+                resp = await upstream.send(request.method, url, headers, body)
+            else:
+                upstream_req = proxy.http.build_request(
+                    request.method, url, headers=headers,
+                    content=body if body else None)
+                try:
+                    resp = await proxy.http.send(upstream_req, stream=True)
+                except httpx.HTTPError as e:
+                    raise classify_httpx_error(e) from e
             if not (cloud and resp.status_code == 400):
                 break
             content = await resp.aread()
@@ -131,7 +137,8 @@ class PassthroughAdapter(UpstreamAdapter):
             if retry is None:
                 kept = {k: v for k, v in resp.headers.items()                # already decoded: no encoding headers
                         if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
-                resp = httpx.Response(400, content=content, headers=kept, request=upstream_req)
+                await resp.aclose()
+                resp = httpx.Response(400, content=content, headers=kept)
                 break
             await resp.aclose()
             dropped.append(retry[0])

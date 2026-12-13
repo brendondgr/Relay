@@ -1,10 +1,11 @@
 /** Dashboard shell: sidebar nav, header (in-flight chip + hot-swap
  * dropdown), screen switching. 1:1 structural port of the prototype;
- * endpoint pool + live concurrency are polled from the backend and shared
+ * endpoint pool is polled and live concurrency pushed (useLive), both shared
  * with the screens that need them. */
 
 import { useState, type CSSProperties } from 'react';
 
+import { useLive } from '../hooks/useLive';
 import { usePoll } from '../hooks/usePoll';
 import { api } from '../lib/api';
 import { log } from '../lib/logger';
@@ -39,7 +40,7 @@ export default function App() {
 
   const { data: endpoints, refresh: refreshEndpoints } =
     usePoll(() => api.endpoints(), 5000);
-  const { data: live } = usePoll(() => api.live(), 2000);
+  const { data: live } = useLive();
   const { data: proxyInfo } = usePoll(() => api.proxyInfo(), 30000);
 
   const eps = endpoints ?? [];

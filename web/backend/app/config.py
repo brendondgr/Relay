@@ -68,6 +68,9 @@ class Config(BaseSettings):
     pool_connections: int = 0  # 0 = derive from max_concurrency
     pool_keepalive: int = 0    # 0 = derive from max_concurrency
     pool_timeout: float = 10.0
+    # The client for the openai passthrough: "aiohttp" (C parser, a fraction
+    # of httpx's CPU per streamed token; services/upstream.py) or "httpx".
+    upstream_client: str = "aiohttp"
 
     # Threads serving SQLite. Its own pool, not asyncio's shared default
     # executor: dashboard queries and telemetry writes must not be able to

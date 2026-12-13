@@ -79,6 +79,7 @@ if [ "${BASELINE:-0}" != "1" ]; then
   setsid env -C "$ROOT/web/backend" \
     uv run uvicorn app.main:app \
       --host 127.0.0.1 --port "$RELAY_TEST_PORT" --log-level warning \
+      --backlog 4096 --no-access-log \
       >"$WORK/relay.log" 2>&1 &
   RELAY_PID=$!
   wait_for "http://127.0.0.1:$RELAY_TEST_PORT/health" "relay"
