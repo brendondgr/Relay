@@ -19,8 +19,8 @@
 
 import asyncio
 import json
+import random
 import time
-import uuid
 from collections.abc import Callable
 
 import httpx
@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from app.core import fastjson
 from app.core.logging import get_logger
 from app.security import extract_bearer, mask_key
-from app.services.admission import AdmissionGate, Overloaded
+from app.services.admission import AdmissionGate, Overloaded, priority_of
 from app.services.adapters import (
     HOP_BY_HOP as _HOP_BY_HOP,
     RetryableUpstreamError as _RetryableUpstreamError,
@@ -110,6 +110,12 @@ class ProxyService:
         # req_id -> gate release. A streamed reply holds its slot until the
         # stream ends (see ``finish``), so the registry outlives handle().
         self._slot_releases: dict[str, Callable[[], None]] = {}
+        # An endpoint's own limit (its max_concurrency, relay-performance 4.1):
+        # endpoint id -> its gate, and req_id -> the slot an attempt holds there.
+        self.endpoint_gates: dict[str, AdmissionGate] = {}
+        self._endpoint_releases: dict[str, Callable[[], None]] = {}
+        # req_id -> its priority class (admission.priority_of).
+        self._priority: dict[str, int] = {}
         # GAIFA's GPU slot (plan 31.4): a request to a local engine holds a
         # lease for its whole reply, given back in finish() like the gate slot.
         self.gpu = GpuLeases()
@@ -118,7 +124,8 @@ class ProxyService:
     async def handle(self, request: Request, path: str) -> Response:
         t0 = time.perf_counter()
         started_ts = time.time()
-        req_id = "req_" + uuid.uuid4().hex[:8]
+        # As unique as the uuid4 prefix it replaces, without a urandom syscall.
+        req_id = f"req_{random.getrandbits(32):08x}"
         route = _route_name(path)
         client_key = mask_key(extract_bearer(request))
 
@@ -204,10 +211,12 @@ class ProxyService:
         # long after this coroutine returns — releasing it at header time made
         # `max_concurrency` a limit on time-to-first-byte rather than on load,
         # and left synthesized-SSE protocols (OpenCode) effectively ungated.
+        priority = self._priority[req_id] = priority_of(request.headers)
         try:
             self._slot_releases[req_id] = await self.gate.acquire(
-                queue=settings.queue_requests)
+                queue=settings.queue_requests, priority=priority)
         except Overloaded as e:
+            self._priority.pop(req_id, None)
             self.live.finish(req_id)
             return self._shed(record, t0, e)
 
@@ -236,10 +245,33 @@ class ProxyService:
         so a slot can never be leaked by an exit route that forgot one half.
         """
         self.live.finish(req_id)
+        self._priority.pop(req_id, None)
+        release = self._endpoint_releases.pop(req_id, None)
+        if release is not None:
+            release()
         release = self._slot_releases.pop(req_id, None)
         if release is not None:
             release()
         self.gpu.finish(req_id)
+
+    def _endpoint_gate(self, endpoint: dict) -> AdmissionGate | None:
+        """The endpoint's own gate, or None when it sets no limit. A changed
+        limit gets a new gate; slots held on the old one still go back to it."""
+        limit = endpoint.get("max_concurrency") or 0
+        if limit <= 0:
+            self.endpoint_gates.pop(endpoint["id"], None)
+            return None
+        gate = self.endpoint_gates.get(endpoint["id"])
+        if gate is None or gate.max_concurrency != limit:
+            gate = self.endpoint_gates[endpoint["id"]] = AdmissionGate(
+                limit, queue_limit=self.gate.queue_limit,
+                queue_timeout=self.gate.queue_timeout)
+        return gate
+
+    def endpoint_load(self) -> dict[str, list[int]]:
+        """endpoint id -> [active, waiting, limit] for endpoints with a limit."""
+        return {eid: [g.active, g.waiting, g.max_concurrency]
+                for eid, g in self.endpoint_gates.items()}
 
     async def _read_body(self, request: Request) -> bytes | None:
         """Read the request body, refusing anything over the cap.
@@ -493,6 +525,34 @@ class ProxyService:
         self.live.update(record.id, {
             "endpoint_name": endpoint["name"], "model": record.model})
 
+        # The endpoint's own limit (relay-performance 4.1): skynet takes 16-32 at
+        # once well, and more only queue inside it where relay can't order
+        # them. Waiting here keeps the queue in relay, by priority. A slot is
+        # held for the whole reply (finish), or given back if this attempt fails.
+        gate = self._endpoint_gate(endpoint)
+        if gate is not None:
+            try:
+                self._endpoint_releases[record.id] = await gate.acquire(
+                    queue=self.settings.current.queue_requests,
+                    priority=self._priority.get(record.id, 1))
+            except Overloaded as e:
+                # Relay's own limit, not the endpoint failing: no report_failure.
+                log.warning("endpoint at its limit", extra={"data": {
+                    "id": record.id, "endpoint": endpoint["name"],
+                    "limit": gate.max_concurrency, "waiting": gate.waiting}})
+                return self._shed(record, t0, Overloaded(
+                    f"endpoint {endpoint['name']!r} busy: {e.reason}", e.retry_after))
+        try:
+            return await self._forward_held(request, endpoint, path, record, body, t0, adapter)
+        except BaseException:
+            release = self._endpoint_releases.pop(record.id, None)
+            if release is not None:
+                release()  # this attempt is over; failover may try elsewhere
+            raise
+
+    async def _forward_held(self, request: Request, endpoint: dict, path: str,
+                            record: RequestRecord, body: bytes, t0: float,
+                            adapter) -> Response:
         # A local engine waits for GAIFA's GPU slot (after the admission gate):
         # one group's GPU work at a time across every GAIFA mod.
         if self.settings.current.gpu_slot:
@@ -630,6 +690,7 @@ class ProxyService:
                     if record.ttft_ms is None:
                         record.ttft_ms = (time.perf_counter() - t0) * 1000
                         self.live.set_ttft(record.id, record.ttft_ms)
+                        self.router.note_alive(endpoint["id"])
                     tail += chunk
                     if len(tail) > 2 * _TAIL_LIMIT:
                         del tail[:-_TAIL_LIMIT]

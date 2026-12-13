@@ -187,7 +187,7 @@ function endpointsTab(el, ctx, cleanups) {
       h('strong', { style: 'font-size:13.5px' }, ep.name), ep.alias && ep.alias !== ep.name ? h('span', { style: `font-family:${MONO};font-size:11.5px;color:var(--mut,#8A94A6)` }, `alias ${ep.alias}`) : null,
       ui.badge(ep.health, HEALTH_TONE[ep.health] || 'dim'), ep.active ? ui.badge('active', 'accent') : null, !ep.enabled ? ui.badge('disabled', 'dim') : null,
       owned ? ui.badge('lcpp', 'accent') : null, h('span', { style: 'flex:1' }),
-      h('span', { style: `font-family:${MONO};font-size:11.5px;color:var(--mut,#8A94A6)` }, `${ep.kind} · ${ep.protocol} · ${ep.ewma_latency_ms ? Math.round(ep.ewma_latency_ms) + ' ms' : '—'} · share ${Math.round((ep.share || 0) * 100)}%`));
+      h('span', { style: `font-family:${MONO};font-size:11.5px;color:var(--mut,#8A94A6)` }, `${ep.kind} · ${ep.protocol} · ${ep.ewma_latency_ms ? Math.round(ep.ewma_latency_ms) + ' ms' : '—'} · share ${Math.round((ep.share || 0) * 100)}%${ep.max_concurrency ? ` · ${ep.max_concurrency} at once` : ''}`));
     const buttons = owned
       ? [ui.text('Registered by the LLM Launcher; manage it there.', { muted: true, small: true }), act('Open Launcher', async () => ctx.navigate('#/s/lcpp'))]
       : [act('Test', async () => { const r = (await ctx.call('POST', `/admin/endpoints/${ep.id}/test`)).json; ctx.toast(r.ok === false ? `Test failed: ${r.error || r.detail || ''}` : `OK${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}`, r.ok === false ? 'error' : 'success'); load(); }),

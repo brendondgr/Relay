@@ -96,6 +96,10 @@ class LiveState:
     last_probe_ok: bool | None = None
     ewma_latency_ms: float | None = None
     last_ok_ts: float | None = None
+    # Last time a live request got its first byte from this endpoint
+    # (``note_alive``): proof it answers, while its probes may queue behind
+    # the work it is doing (relay-performance 4.3).
+    last_alive_ts: float | None = None
     model: str | None = None
     models: list[str] = field(default_factory=list)      # after the allowlist
     discovered: list[str] = field(default_factory=list)  # raw from the probe
@@ -345,6 +349,7 @@ class Router:
             "list_models": None if spec.list_models is None else int(spec.list_models),
             "hidden_models": None,
             "hide_filter": 1,
+            "max_concurrency": spec.max_concurrency or None,
             "created_ts": time.time(),
         }
         # Positional insert against an explicit column list: the order here
@@ -355,8 +360,8 @@ class Router:
             " base_url, upstream_key, tunnel_id, tunnel_command,"
             " tunnel_local_port, priority, weight, enabled,"
             " model_override, facts_override, list_models, hidden_models,"
-            " hide_filter, created_ts)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " hide_filter, max_concurrency, created_ts)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             tuple(row.values()))
         self.endpoints[eid] = row
         self.state[eid] = LiveState()
@@ -395,6 +400,8 @@ class Router:
             changes["facts_override"] = _facts_json(changes["facts_override"])
         if "list_models" in changes:
             changes["list_models"] = int(changes["list_models"])
+        if "max_concurrency" in changes:
+            changes["max_concurrency"] = changes["max_concurrency"] or None
         row.update(changes)
         row["kind"] = patch.kind or _infer_kind(
             row["base_url"], row.get("tunnel_id"), row.get("tunnel_command"),
@@ -648,6 +655,21 @@ class Router:
                 "endpoint": self.endpoints[eid]["name"], "from": prev,
                 "to": st.health, "source": source}})
 
+    def note_alive(self, eid: str) -> None:
+        """A request just got its first byte from this endpoint. Once per
+        request, so it costs nothing on the per-chunk path."""
+        st = self.state.get(eid)
+        if st is not None:
+            st.last_alive_ts = time.time()
+
+    def answering(self, eid: str, within: float) -> bool:
+        """Whether this endpoint answered a live request in the last ``within`` s."""
+        st = self.state.get(eid)
+        if st is None:
+            return False
+        last = max(st.last_alive_ts or 0, st.last_ok_ts or 0)
+        return time.time() - last <= within
+
     def report_failure(self, eid: str, error: str, source: str = "request") -> None:
         """Feed a failure into the state machine.
 
@@ -770,7 +792,8 @@ class Router:
             active=(row["id"] == self.pinned_id), share=round(share, 4),
             owner=row.get("owner"), external_key=row.get("external_key"),
             meta=_meta(row.get("meta")), list_models=listed_models(row),
-            hidden_models=self.hidden_models(eid), hide_filter=bool(row.get("hide_filter", 1)))
+            hidden_models=self.hidden_models(eid), hide_filter=bool(row.get("hide_filter", 1)),
+            max_concurrency=row.get("max_concurrency") or None)
 
     def list_out(self, shares: dict[str, float] | None = None) -> list[EndpointOut]:
         shares = shares or {}

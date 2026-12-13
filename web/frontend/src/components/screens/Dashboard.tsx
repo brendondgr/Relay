@@ -150,9 +150,15 @@ export default function Dashboard({ live, endpoints }: Props) {
   // by-endpoint breakdown rows (dims: endpoint, requests, input, output,
   // errors, share, endpoint_id)
   const activeId = endpoints.find((e) => e.active)?.id;
+  // An endpoint with its own limit also shows its load now (live feed):
+  // at it / its limit, and how many wait in relay for it.
+  const nowAt = (id: unknown): string => {
+    const l = live?.endpoints?.[String(id)];
+    return l ? ` · ${l[0]}/${l[2]} now${l[1] ? ` · ${l[1]} waiting` : ''}` : '';
+  };
   const breakRows = (byEndpoint?.source ?? []).map((r) => ({
     name: String(r[0]),
-    stat: `${fmt(Number(r[1]))} req · ${fmt(Number(r[2]) + Number(r[3]))} tok`,
+    stat: `${fmt(Number(r[1]))} req · ${fmt(Number(r[2]) + Number(r[3]))} tok${nowAt(r[6])}`,
     share: Number(r[5]),
     active: r[6] === activeId,
   }));

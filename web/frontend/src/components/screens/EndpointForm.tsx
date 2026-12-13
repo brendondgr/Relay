@@ -50,6 +50,8 @@ export interface EndpointFormValues {
   tools: Tri;
   vision: Tri;
   reasoning: Tri;
+  /** Requests at this endpoint at once: '' = only the relay-wide limit. */
+  limit: string;
 }
 
 /** A fact the operator can force: '' leaves it to detection. */
@@ -60,7 +62,7 @@ const triFrom = (v: boolean | null | undefined): Tri => (v == null ? '' : v ? 'y
 
 export const emptyForm = (): EndpointFormValues => ({
   name: '', type: 'llama.cpp', alias: '', url: '', key: '', models: '',
-  ctx: '', tools: '', vision: '', reasoning: '',
+  ctx: '', tools: '', vision: '', reasoning: '', limit: '',
 });
 
 export const formFromEndpoint = (e: EndpointOut): EndpointFormValues => ({
@@ -74,7 +76,12 @@ export const formFromEndpoint = (e: EndpointOut): EndpointFormValues => ({
   tools: triFrom(e.facts_override?.tools),
   vision: triFrom(e.facts_override?.vision),
   reasoning: triFrom(e.facts_override?.reasoning),
+  limit: e.max_concurrency ? String(e.max_concurrency) : '',
 });
+
+/** Form -> max_concurrency: 0 (no limit of its own) when blank. */
+export const limitFromForm = (v: EndpointFormValues): number =>
+  Math.max(0, parseInt(v.limit.replace(/[_,\s]/g, ''), 10) || 0);
 
 /** Form -> the facts_override the API expects. Always an object, so an edit
  * that blanks every field clears the stored override ({} clears). */
@@ -204,6 +211,20 @@ export default function EndpointForm(props: Props): React.JSX.Element {
         <span style={{ fontFamily: MONO }}> /props</span>, vLLM <span style={{ fontFamily: MONO }}>max_model_len</span>,
         or a probe through another relay); anything set here wins.
       </span>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 10, alignItems: 'center' }}>
+        <input
+          placeholder="max at once (no limit)"
+          inputMode="numeric"
+          value={values.limit}
+          onChange={(e) => onChange({ limit: e.target.value })}
+          style={inputStyle}
+        />
+        <span style={{ font: `400 10.5px ${SANS}`, color: C.textDim }}>
+          <b style={{ color: C.textMut }}>Requests at once</b> relay sends this server. More wait in relay, chats
+          before evals, instead of queueing inside the server. Size it to what the server runs well in parallel.
+        </span>
+      </div>
 
       {isAgent && (
         <span style={{ font: `400 10.5px ${SANS}`, color: C.textDim }}>

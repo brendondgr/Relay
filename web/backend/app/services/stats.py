@@ -14,6 +14,7 @@ therefore *hybrid*: exact from raw for spans <= 24h, approximate from summed
 histograms for wider spans (see ``services/histogram.py``).
 """
 
+import heapq
 import time
 from math import ceil, floor
 
@@ -558,8 +559,10 @@ class StatsService:
             db_rows = await self.db.aquery(
                 "SELECT * FROM requests ORDER BY ts DESC LIMIT ?", (limit,))
         rows = []
-        for info in sorted(self.live.in_flight.values(),
-                           key=lambda r: -r.get("ts", 0)):
+        # Only the newest `limit` are shown: with thousands in flight, sorting
+        # and copying every row on each dashboard poll stalled the event loop.
+        for info in heapq.nlargest(limit, self.live.in_flight.values(),
+                                   key=lambda r: r.get("ts", 0)):
             rows.append({
                 "id": info["id"], "ts": info.get("ts"),
                 "endpoint_name": info.get("endpoint_name"),

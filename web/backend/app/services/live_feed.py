@@ -24,7 +24,7 @@ Each stream also ends after ``max_age``; ``EventSource`` reconnects by itself.
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from app.core import fastjson
 from app.services.admission import AdmissionGate
@@ -36,9 +36,13 @@ _PING = b": ping\n\n"
 class LiveFeed:
     def __init__(self, live: LiveTracker, gate: AdmissionGate,
                  interval: float = 0.25, heartbeat: float = 15.0,
-                 max_age: float = 600.0):
+                 max_age: float = 600.0,
+                 endpoints: Callable[[], dict] | None = None):
         self.live = live
         self.gate = gate
+        # endpoint id -> [active, waiting, limit] for endpoints with their own
+        # limit (ProxyService.endpoint_load).
+        self.endpoints = endpoints or dict
         self.interval = interval
         self.heartbeat = heartbeat
         self.max_age = max_age
@@ -54,13 +58,15 @@ class LiveFeed:
     def snapshot(self) -> dict:
         """What ``GET /admin/stats/live`` returns, and a stream's first event."""
         return {**self.live.snapshot(self.gate.max_concurrency),
-                **self.gate.snapshot(), "requests_total": self.live.requests_total}
+                **self.gate.snapshot(), "requests_total": self.live.requests_total,
+                "endpoints": self.endpoints()}
 
     def _state(self) -> dict:
         series = self.live.series
         return {"in_flight": len(self.live.in_flight), "active": self.gate.active,
                 "waiting": self.gate.waiting,
                 "requests_total": self.live.requests_total,
+                "endpoints": self.endpoints(),
                 "point": list(series[-1]) if series else None}
 
     async def stream(self) -> AsyncIterator[bytes]:

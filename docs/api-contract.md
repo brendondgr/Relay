@@ -61,9 +61,21 @@ All stats endpoints also accept optional `endpoint_id` and `model` filters.
   "ewma_latency_ms": 42.1, "last_ok_ts": 1780000000.0,
   "consecutive_fails": 0, "active": true, "share": 0.46,
   "owner": "lcpp", "external_key": "lcpp:7071",
-  "meta": {"manager_url": "http://127.0.0.1:7710/"}
+  "meta": {"manager_url": "http://127.0.0.1:7710/"},
+  "max_concurrency": 32
 }
 ```
+
+`max_concurrency` (null: none of its own) is how many requests relay sends
+this endpoint at once; more wait in relay, by priority, for up to
+`queue_timeout`, then get `429` (relay's limit: never counted against the
+endpoint's health). Writes take a number; `0` clears it.
+
+**Priority.** When requests wait (for the relay-wide gate or an endpoint's),
+a freed slot goes to the best class, then the earliest: `X-GAIFA-Priority:
+interactive` or `X-GAIFA-Purpose: chat` first, then requests that send
+neither, then `X-GAIFA-Priority: background` (GAIFA's agent sends it for
+chats nobody is watching: evals, the learner's runs, scheduled runs).
 
 `model` is discovered by the health prober (from `/v1/models`, or
 `/config/providers` for `protocol: "opencode"`). `share` is that endpoint's
@@ -276,8 +288,8 @@ In-flight requests are prepended with `state: "streaming"`, live
 | `GET /admin/stats/by-endpoint` | `{dimensions:["endpoint","requests","input","output","errors","share","endpoint_id"], source:[…]}` |
 | `GET /admin/stats/latency` | `{dimensions:["time","ttft_p50","ttft_p95","tps_p50"], source:[…]}` |
 | `GET /admin/stats/recent?limit=90` | `{rows:[RequestRow,…], counts:{all,streaming,done,error}}` |
-| `GET /admin/stats/live` | `{in_flight, max_concurrency, active, waiting, queue_limit, requests_total, series:[[ts_ms,n],…]}`; one point a second (its start, the peak in flight in that second), the last 5 minutes |
-| `GET /admin/stats/live/stream` | server-sent events: `event: snapshot` with the `/live` body, then `data: {in_flight, active, waiting, requests_total, point:[ts_ms,n]}` at most every 250 ms while anything changes (a `point` with the last point's time replaces it), and `: ping` when quiet. Ends after 10 minutes (`retry: 2000`, so `EventSource` reconnects) and at once when relay stops |
+| `GET /admin/stats/live` | `{in_flight, max_concurrency, active, waiting, queue_limit, requests_total, endpoints:{<id>:[active,waiting,limit]}, series:[[ts_ms,n],…]}` (`endpoints`: those with their own limit); one point a second (its start, the peak in flight in that second), the last 5 minutes |
+| `GET /admin/stats/live/stream` | server-sent events: `event: snapshot` with the `/live` body, then `data: {in_flight, active, waiting, requests_total, endpoints, point:[ts_ms,n]}` at most every 250 ms while anything changes (a `point` with the last point's time replaces it), and `: ping` when quiet. Ends after 10 minutes (`retry: 2000`, so `EventSource` reconnects) and at once when relay stops |
 
 Percentiles in `summary` are exact (computed from raw rows) for spans up to
 ~24h and approximate (from stored histograms) for wider spans — see

@@ -81,6 +81,9 @@ class EndpointCreate(BaseModel):
     # The catalog lists this endpoint's own models as `<alias>/<model>`
     # (null: on for cloud endpoints and the anthropic/gemini protocols).
     list_models: bool | None = None
+    # Requests relay sends this endpoint at once; more wait in relay, chats
+    # first. Null or 0: only the relay-wide limit.
+    max_concurrency: int | None = Field(default=None, ge=0, le=100_000)
 
 
 class EndpointPatch(BaseModel):
@@ -102,6 +105,7 @@ class EndpointPatch(BaseModel):
     # Replaces the whole override; send {} to clear it.
     facts_override: ModelFactsOverride | None = None
     list_models: bool | None = None
+    max_concurrency: int | None = Field(default=None, ge=0, le=100_000)  # 0 clears it
 
 
 class EndpointOut(BaseModel):
@@ -137,6 +141,7 @@ class EndpointOut(BaseModel):
     list_models: bool = False
     hidden_models: list[str] = []
     hide_filter: bool = True
+    max_concurrency: int | None = None
 
 
 class ModelsPatch(BaseModel):

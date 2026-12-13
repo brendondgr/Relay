@@ -8,7 +8,7 @@ icon = "relay"
 version = "0.4.2"
 
 [run]
-command = ["web/backend/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}", "--backlog", "4096", "--no-access-log"]   # relay logs each request itself; a deep backlog so a burst waits in the kernel, not in a 1 s SYN retry (GAIFA relay-performance 1.4)
+command = ["web/backend/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}", "--backlog", "16384", "--no-access-log"]   # relay logs each request itself; a deep backlog so a burst waits in the kernel, not in a 1 s SYN retry (capped by net.core.somaxconn) (GAIFA relay-performance 1.4)
 cwd = "web/backend"
 port = 4000
 health = "/health"

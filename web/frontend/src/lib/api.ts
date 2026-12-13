@@ -66,6 +66,7 @@ export const api = {
     alias?: string | null; model_override?: string | null;
     tunnel_command?: string | null; tunnel_local_port?: number | null;
     facts_override?: Partial<ModelFactsOverride> | null;
+    max_concurrency?: number | null;
   }) => req<EndpointOut>('POST', '/admin/endpoints', body),
   patchEndpoint: (id: string, body: Record<string, unknown>) =>
     req<EndpointOut>('PATCH', `/admin/endpoints/${id}`, body),

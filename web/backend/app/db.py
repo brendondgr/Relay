@@ -243,6 +243,10 @@ class Database:
             self._conn.execute("ALTER TABLE endpoints ADD COLUMN hidden_models TEXT")
         if "hide_filter" not in cols:
             self._conn.execute("ALTER TABLE endpoints ADD COLUMN hide_filter INTEGER NOT NULL DEFAULT 1")
+        # Requests at this endpoint at once (GAIFA relay-performance 4.1);
+        # NULL or 0 = only the relay-wide limit.
+        if "max_concurrency" not in cols:
+            self._conn.execute("ALTER TABLE endpoints ADD COLUMN max_concurrency INTEGER")
         rcols = {r[1] for r in self._conn.execute("PRAGMA table_info(requests)")}
         for col, kind in (("grp", "TEXT"), ("cached_tokens", "INTEGER"), ("cache_write_tokens", "INTEGER")):
             if col not in rcols:      # GAIFA plan llm-servers 1.7

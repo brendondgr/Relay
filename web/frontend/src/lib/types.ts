@@ -62,6 +62,9 @@ export interface EndpointOut {
   external_key: string | null;
   /** The owner's own data, e.g. { manager_url } for lcpp. */
   meta: Record<string, unknown> | null;
+  /** Requests relay sends this endpoint at once; more wait in relay, chats
+   * first. null: only the relay-wide limit. */
+  max_concurrency?: number | null;
 }
 
 export interface RegistrationOut {
@@ -222,6 +225,8 @@ export interface LiveSnapshot {
   requests_total: number;
   /** One point a second, [start ms, peak in flight in that second]; 5 min. */
   series: [number, number][];
+  /** Endpoints with their own limit: id -> [active, waiting, limit]. */
+  endpoints?: Record<string, [number, number, number]>;
 }
 
 /** A message on `GET /admin/stats/live/stream` after its `snapshot` event. */
@@ -230,6 +235,7 @@ export interface LiveUpdate {
   active: number;
   waiting: number;
   requests_total: number;
+  endpoints?: Record<string, [number, number, number]>;
   /** The newest series point; replaces the last one when the time matches. */
   point: [number, number] | null;
 }

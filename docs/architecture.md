@@ -83,11 +83,11 @@ failover may land on an endpoint running a different model.
 | App wiring / lifespan | `app/main.py` (+ `app/core/cors.py`) | boots telemetry writer, health prober, tunnel supervisor, housekeeping; dynamic CORS as a raw ASGI middleware (Starlette's `BaseHTTPMiddleware` re-streamed every chunk through an extra channel); serves frontend dist |
 | Config | `app/config.py` | pydantic-settings; `RELAY_*` and `OPENCODE_*` env vars, repo-root `.env`; boot-time values only |
 | Runtime settings | `app/services/settings_store.py` | DB-backed mutable toggles |
-| Logging | `app/core/logging.py` | rotating file + console, JSON lines |
+| Logging | `app/core/logging.py` | rotating file + console, JSON lines; the event loop only appends to a deque the writer thread drains every 10 ms (a lock-signalled queue handed the GIL to the writer on every record) |
 | Client labeling | `app/security.py` | bearer extraction + masking for telemetry attribution. No auth plane — nothing here rejects a request |
 | OpenCode bootstrap | `app/services/opencode_boot.py` | upserts the agent endpoint at boot, then discovers and publishes its free models |
 | Storage | `app/db.py` | SQLite (WAL), additive column migrations, one-time rollup backfill |
-| Proxy | `app/services/proxy.py` (with `admission.py`, the bounded gate at the door, and `sse.py`, usage and text read back from a stream) + `app/routes/v1.py` | streaming tee, TTFT, usage capture, pre-first-byte retry, stale-override self-heal |
+| Proxy | `app/routes/v1.py` (`V1Shortcut`: `/v1/*` straight to the proxy, past FastAPI's per-request routing) + `app/services/proxy.py` (with `admission.py`, the bounded gate at the door: waiters served by priority, chats first, and the same gate per endpoint when it sets `max_concurrency`, and `sse.py`, usage and text read back from a stream) + `app/routes/v1.py` | streaming tee, TTFT, usage capture, pre-first-byte retry, stale-override self-heal |
 | Protocol adapters | `app/services/adapters/` | per-`protocol` probe + forward; `passthrough` (OpenAI) and `opencode` (agent sessions) |
 | Model catalog | `app/services/catalog.py` | the synthesized `GET /v1/models`, with `meta` on every entry |
 | Model facts | `app/services/model_facts.py` | context window / tools / vision / reasoning per endpoint+model: override, llama.cpp `/props`, vLLM `max_model_len`, or a probe; cached, read in the background |
@@ -97,7 +97,7 @@ failover may land on an endpoint running a different model.
 | Rollups | `app/services/rollup.py`, `app/services/histogram.py` | hourly pre-aggregation + log-spaced percentile histograms |
 | Telemetry | `app/services/telemetry.py` | asyncio queue, off-hot-path writes, `LiveTracker` (one concurrency point a second, its peak), retention pruning |
 | Live feed | `app/services/live_feed.py` | `GET /admin/stats/live/stream`: one publisher reads the tracker and the gate every 250 ms while someone watches, sends only changes, newest-wins per viewer; nothing on the request path. Ended on SIGTERM/SIGINT (`main._close_feed_on_exit`) so an open dashboard never holds up a restart |
-| Upstream client | `app/services/upstream.py` | aiohttp for the `openai` passthrough (`RELAY_UPSTREAM_CLIENT`); its own connection semaphore raises `UpstreamSaturated`, as httpx's `PoolTimeout` does. Probes and the SDK adapters stay on httpx |
+| Upstream client | `app/services/upstream.py` | aiohttp for the `openai` passthrough (`RELAY_UPSTREAM_CLIENT`); its own connection semaphore raises `UpstreamSaturated`, as httpx's `PoolTimeout` does; no cookie jar (no cookies carried between clients), proxy settings read once per host (aiohttp's `trust_env` read `~/.netrc` per request); one retry when a server closed a pooled connection as it was reused. Probes and the SDK adapters stay on httpx |
 | JSON | `app/core/fastjson.py` | orjson on the request path (one parse, one write per request), stdlib fallback for what orjson refuses |
 | Structured tunnels | `app/services/tunnels.py` + `app/routes/admin_tunnels.py` | argv `ssh` children, supervisor with backoff, two-level test |
 | Interactive tunnels | `app/services/tunnel_sessions.py` | PTY-backed `ssh`, one session per endpoint, prompt/respond |

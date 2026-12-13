@@ -50,8 +50,9 @@ class Config(BaseSettings):
     max_concurrency: int = 256
     # Requests allowed to wait for a slot. max_concurrency + queue_limit is
     # the number of live requests relay carries before it starts refusing;
-    # the defaults hold ~2300, comfortably past the 1024-connection target.
-    queue_limit: int = 2048
+    # the defaults hold ~10,500, past the 10,000-connection target (GAIFA
+    # relay-performance 6). A waiter costs a few hundred bytes.
+    queue_limit: int = 10240
     # Seconds a queued request may wait before relay answers 429 itself. A
     # caller that will not be served for a minute is better told now.
     queue_timeout: float = 30.0

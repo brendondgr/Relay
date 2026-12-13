@@ -6,7 +6,7 @@ import { api } from '../../lib/api';
 import { log } from '../../lib/logger';
 import { usePoll } from '../../hooks/usePoll';
 import EndpointForm, {
-  emptyForm, factsFromForm, formFromEndpoint, inputStyle, parseModels, protocolFor, selectStyle,
+  emptyForm, factsFromForm, formFromEndpoint, inputStyle, limitFromForm, parseModels, protocolFor, selectStyle,
 } from './EndpointForm';
 import type { EndpointFormValues } from './EndpointForm';
 
@@ -100,6 +100,7 @@ export default function Endpoints(props: EndpointsProps): React.JSX.Element {
         alias: form.alias.trim() || null,
         tunnel_command: tunnel.trim() || null,
         facts_override: factsFromForm(form),
+        max_concurrency: limitFromForm(form) || null,
       });
       log.info('endpoints.create', `${form.name}${form.alias ? ` (alias ${form.alias})` : ''}${tunnel.trim() ? ' +tunnel' : ''}`);
       setAddOpen(false);
@@ -194,6 +195,7 @@ export default function Endpoints(props: EndpointsProps): React.JSX.Element {
       available_models: parseModels(editForm.models),
       alias: editForm.alias.trim() || null,
       facts_override: factsFromForm(editForm),
+      max_concurrency: limitFromForm(editForm), // 0 clears it
     };
     if (editForm.key.trim()) patch.upstream_key = editForm.key.trim();
     try {

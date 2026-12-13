@@ -28,7 +28,7 @@ export function applyUpdate(prev: LiveSnapshot, u: LiveUpdate): LiveSnapshot {
   }
   return {
     ...prev, in_flight: u.in_flight, active: u.active, waiting: u.waiting,
-    requests_total: u.requests_total, series,
+    requests_total: u.requests_total, endpoints: u.endpoints ?? prev.endpoints, series,
   };
 }
 

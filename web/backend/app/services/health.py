@@ -75,6 +75,16 @@ class HealthProber:
                 eid, latency_ms=result.latency_ms, source="probe")
             if result.models:
                 self.router.set_models(eid, result.models)
+        elif self.router.answering(eid, self.interval + self.timeout):
+            # Busy, not broken (relay-performance 4.3): a server serving its
+            # limit of requests queues the probe behind them, and the probe
+            # times out while live requests are getting answers. Counting it
+            # took skynet out of rotation in the middle of an eval. A server
+            # that is really gone stops answering requests too, and its next
+            # probe counts.
+            log.info("probe failed while the endpoint answers requests; not counted",
+                     extra={"data": {"endpoint": self.router.endpoints[eid]["name"],
+                                     "error": (result.error or "")[:200]}})
         else:
             self.router.report_failure(
                 eid, result.error or "probe failed", source="probe")

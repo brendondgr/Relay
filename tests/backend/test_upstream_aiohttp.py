@@ -28,6 +28,10 @@ def _upstream_app(seen: list[dict], hold: asyncio.Event) -> web.Application:
         body = await req.json()
         seen.append({"body": body, "headers": dict(req.headers)})
         model = body.get("model")
+        if model == "cookie":
+            resp = web.json_response({"choices": [], "usage": {}})
+            resp.set_cookie("session", "client-a-secret")
+            return resp
         if model == "boom":
             return web.json_response({"error": {"message": "kaput"}}, status=500)
         if not body.get("stream"):
@@ -194,5 +198,20 @@ async def test_client_leaving_mid_stream_drops_the_connection(aio_cfg, oc_cfg):
             assert app.state.proxy.gate.active == 0 and app.state.live.in_flight == {}
             row = (await _rows(app, 1))[-1]
             assert row["ok"] == 0 and row["error"] == "client disconnected"
+        finally:
+            await ctx.__aexit__(None, None, None)
+
+
+async def test_no_cookie_or_proxy_lookup_carries_between_requests(aio_cfg, oc_cfg):
+    """A proxy keeps no cookies: one client's Set-Cookie must not ride along
+    on the next client's request. And proxy settings are read once per host."""
+    seen: list[dict] = []
+    async with TestServer(_upstream_app(seen, asyncio.Event())) as srv:
+        app, ctx, _ = await _setup(aio_cfg, oc_cfg, srv)
+        try:
+            await app.state.proxy.handle(_chat(model="cookie"), "chat/completions")
+            await app.state.proxy.handle(_chat(), "chat/completions")
+            assert "Cookie" not in seen[-1]["headers"]
+            assert len(app.state.proxy.upstream._proxies) == 1
         finally:
             await ctx.__aexit__(None, None, None)

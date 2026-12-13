@@ -21,4 +21,4 @@ cd "$ROOT/web/backend"
 exec /usr/bin/uv run uvicorn app.main:app \
   --host "${RELAY_HOST:-127.0.0.1}" \
   --port "${RELAY_PORT:-4000}" \
-  --backlog 4096 --no-access-log
+  --backlog 16384 --no-access-log

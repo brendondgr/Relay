@@ -27,6 +27,8 @@ from collections.abc import AsyncIterator, Callable, Mapping
 
 import aiohttp
 import httpx
+from aiohttp.helpers import get_env_proxy_for_url
+from yarl import URL
 
 from app.services.adapters.base import RetryableUpstreamError, UpstreamSaturated
 
@@ -73,7 +75,7 @@ class AiohttpResponse:
 class AiohttpUpstream:
     def __init__(self, max_connections: int, connect_timeout: float,
                  read_timeout: float, pool_timeout: float,
-                 keepalive_timeout: float = 30.0):
+                 keepalive_timeout: float = 4.0):
         self.max_connections = max(1, max_connections)
         self.pool_timeout = pool_timeout
         self._slots = asyncio.Semaphore(self.max_connections)
@@ -81,11 +83,15 @@ class AiohttpUpstream:
             total=None, sock_connect=connect_timeout, sock_read=read_timeout)
         self._keepalive_timeout = keepalive_timeout
         self._session: aiohttp.ClientSession | None = None
+        # (scheme, host) -> (proxy, proxy auth) from HTTP(S)_PROXY / NO_PROXY.
+        self._proxies: dict[tuple[str, str | None], tuple] = {}
 
     def _client(self) -> aiohttp.ClientSession:
         if self._session is None:
             self._session = aiohttp.ClientSession(
-                # The semaphore is the limit; the connector only pools.
+                # The semaphore is the limit; the connector only pools. Idle
+                # connections are dropped before common servers drop them
+                # (uvicorn after 5 s), so a reused one is rarely already closed.
                 connector=aiohttp.TCPConnector(
                     limit=0, limit_per_host=0, ttl_dns_cache=300,
                     keepalive_timeout=self._keepalive_timeout),
@@ -93,10 +99,30 @@ class AiohttpUpstream:
                 auto_decompress=False,
                 # Forward the caller's headers, invent none.
                 skip_auto_headers=("User-Agent", "Content-Type", "Accept-Encoding"),
-                # httpx honours HTTP(S)_PROXY / NO_PROXY; so does relay.
-                trust_env=True,
+                # A proxy keeps no cookies: one upstream's Set-Cookie must not
+                # ride along on every other client's requests.
+                cookie_jar=aiohttp.DummyCookieJar(),
+                # Not trust_env: it reads ~/.netrc and looks up the proxy in
+                # a worker thread on every request (two thread hand-offs each,
+                # measured under a 4,000-request burst). The proxy settings
+                # are read once per host instead (``_proxy``); netrc isn't
+                # used, as each endpoint's own key is the upstream's auth.
+                trust_env=False,
             )
         return self._session
+
+    def _proxy(self, url: str) -> tuple:
+        """HTTP(S)_PROXY / NO_PROXY for this URL's host, as httpx honours them."""
+        u = URL(url)
+        key = (u.scheme, u.host)
+        hit = self._proxies.get(key)
+        if hit is None:
+            try:
+                hit = get_env_proxy_for_url(u)
+            except LookupError:
+                hit = (None, None)
+            self._proxies[key] = hit
+        return hit
 
     async def send(self, method: str, url: str, headers: Mapping[str, str],
                    body: bytes | None) -> AiohttpResponse:
@@ -118,10 +144,22 @@ class AiohttpUpstream:
                 released = True
                 self._slots.release()
 
+        sent = {k: v for k, v in headers.items() if k.lower() not in _DROP}
+        proxy, proxy_auth = self._proxy(url)
         try:
-            resp = await self._client().request(
-                method, url, data=body or None, allow_redirects=False,
-                headers={k: v for k, v in headers.items() if k.lower() not in _DROP})
+            for attempt in (1, 2):
+                try:
+                    resp = await self._client().request(
+                        method, url, data=body or None, allow_redirects=False,
+                        headers=sent, proxy=proxy, proxy_auth=proxy_auth)
+                    break
+                except aiohttp.ServerDisconnectedError:
+                    # The server closed a pooled connection as it was reused
+                    # (its idle timeout raced ours), before any answer: one
+                    # more try on a fresh connection, as relay already tries
+                    # another endpoint before the first byte.
+                    if attempt == 2:
+                        raise
         except (aiohttp.ClientError, TimeoutError) as e:
             release()
             raise RetryableUpstreamError(f"{type(e).__name__}: {e}") from e

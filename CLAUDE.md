@@ -123,13 +123,28 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
   aiohttp path against a real local server. A change to forwarding needs both.
   google-genai switches itself to aiohttp once it's installed; its tests pass
   on it.
+- **An endpoint's `max_concurrency` is relay's limit, never its failure.**
+  Waiting for it, or shedding with 429 when it is full, never calls
+  `report_failure`, and a slot is given back the moment an attempt fails over
+  (`_forward`), or held for the whole reply like the relay-wide one
+  (`finish`). Waiters go by priority (`admission.priority_of`); the fast path
+  takes a slot only when nobody waits, so nothing jumps the queue.
+- **A failed probe while the endpoint answers live requests isn't counted**
+  (`health.py`, `Router.answering`): busy, not broken. `note_alive` is called
+  once per request, at its first byte, never per chunk.
 - **The live feed is not on the request path, and must not be.**
   `services/live_feed.py` reads `LiveTracker` and the gate on its own 250 ms
   clock while someone watches; the proxy never calls it. A long-lived
   response holds up uvicorn's shutdown, so `main._close_feed_on_exit` chains
   uvicorn's SIGTERM/SIGINT handler to end every stream first.
+- **`/v1/*` never reaches FastAPI's router.** `routes/v1.V1Shortcut` (a
+  middleware inside CORS) hands it to `ProxyService.handle` and runs the
+  returned `Response` itself; the FastAPI route is only for the OpenAPI
+  schema. Keep replies Starlette `Response` objects: a `StreamingResponse` is
+  what notices a client leaving and stops the upstream.
 - **Nothing in the request path may block the event loop.** Logging goes
-  through a `QueueListener` thread, SQLite through `Database`'s own executor
+  through a `QueueListener` thread (fed by a deque it polls, never a queue
+  that wakes it per record: that handed it the GIL 30,000 times a burst), SQLite through `Database`'s own executor
   with per-thread cached readers, and `stats` uses only the `a*` wrappers. A
   plain `db.query()` or a bare `logging` file handler on an async path is a
   stall for every concurrent request, and it only shows up under load.

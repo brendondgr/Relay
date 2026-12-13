@@ -19,6 +19,7 @@ console. Nothing about the call sites changes.
 """
 
 import atexit
+import collections
 import json
 import logging
 import queue
@@ -36,23 +37,81 @@ _LISTENER: QueueListener | None = None
 _QUEUE_DEPTH = 20_000
 
 
-class _DroppingQueue(queue.SimpleQueue):
-    """``SimpleQueue``, but it refuses records past ``maxsize``.
+# How often the writer thread looks for records when there are none.
+_POLL_S = 0.01
+
+
+class _DroppingQueue:
+    """A deque the writer thread polls, refusing records past ``maxsize``.
+
+    Not ``queue.SimpleQueue``: its ``put`` wakes the waiting writer thread on
+    every record, and the woken thread takes the GIL from the event loop to
+    format one line. Measured under a 4,000-request burst, that hand-off was
+    ~21 % of the event loop's time (GAIFA relay-performance 6). A deque append
+    signals nothing; the writer wakes every ``_POLL_S`` (10 ms) and drains a batch.
 
     ``QueueHandler.emit`` calls ``put_nowait`` and reports any exception
     through ``handleError``, so the drop is quietly absorbed here instead.
     """
 
     def __init__(self, maxsize: int):
-        super().__init__()
         self.maxsize = maxsize
         self.dropped = 0
+        self._items: collections.deque = collections.deque()
 
     def put_nowait(self, item) -> None:
-        if self.qsize() >= self.maxsize:
+        # Only records are dropped: the listener's stop sentinel always goes in.
+        if len(self._items) >= self.maxsize and isinstance(item, logging.LogRecord):
             self.dropped += 1
             return
-        super().put_nowait(item)
+        self._items.append(item)
+
+    put = put_nowait
+
+    def get(self, block: bool = True, timeout: float | None = None):
+        while True:
+            try:
+                return self._items.popleft()
+            except IndexError:
+                if not block:
+                    raise queue.Empty from None
+                time.sleep(_POLL_S)
+
+    def get_nowait(self):
+        return self.get(block=False)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def qsize(self) -> int:
+        return len(self._items)
+
+
+class _PassingQueueHandler(QueueHandler):
+    """Hands the record to the writer thread as it is.
+
+    The stdlib's ``prepare`` formats the message and copies the record on the
+    caller's side, so the record survives pickling to another process. The
+    writer here is a thread in this process: formatting there keeps that work
+    off the event loop.
+    """
+
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        return record
+
+
+class _StderrHandler(logging.StreamHandler):
+    """Writes to whatever ``sys.stderr`` is when the record is written, not
+    the one at setup: records reach the writer thread a moment late, and by
+    then a test runner may have swapped (and closed) the stream it had."""
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value) -> None:
+        pass
 
 
 class JsonLineFormatter(logging.Formatter):
@@ -101,7 +160,7 @@ def setup_logging(log_dir: Path, level: str = "INFO") -> None:
     root = logging.getLogger("relay")
     root.setLevel(level.upper())
 
-    console = logging.StreamHandler(sys.stderr)
+    console = _StderrHandler()
     console.setFormatter(ConsoleFormatter())
 
     file_handler = RotatingFileHandler(
@@ -117,7 +176,7 @@ def setup_logging(log_dir: Path, level: str = "INFO") -> None:
     _LISTENER.start()
     atexit.register(_LISTENER.stop)
 
-    queue_handler = QueueHandler(log_queue)
+    queue_handler = _PassingQueueHandler(log_queue)
     root.addHandler(queue_handler)
 
     # Route uvicorn's own logs into the same JSON file sink.

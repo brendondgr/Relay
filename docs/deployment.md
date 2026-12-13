@@ -48,7 +48,7 @@ exists (`app/config.py` points at it explicitly), and so is the environment.
 | `RELAY_READ_TIMEOUT` | `600` | upstream read timeout (long, for slow streams) |
 | `RELAY_WRITE_TIMEOUT` | `60` | upstream write timeout |
 | `RELAY_MAX_CONCURRENCY` | `256` | requests at the upstream at once; also the live gauge's ceiling |
-| `RELAY_QUEUE_LIMIT` | `2048` | requests allowed to wait for a slot before relay sheds with 429 |
+| `RELAY_QUEUE_LIMIT` | `10240` | requests allowed to wait for a slot before relay sheds with 429 (also each endpoint's own queue) |
 | `RELAY_QUEUE_TIMEOUT` | `30` | seconds a queued request may wait before relay answers 429 itself (`0` waits forever) |
 | `RELAY_MAX_BODY_BYTES` | `8388608` | inbound request body cap; larger gets 413 |
 | `RELAY_POOL_CONNECTIONS` | derived | upstream HTTP pool size; `0` derives `max_concurrency * 2 + 32` |
@@ -73,10 +73,33 @@ not be tuned together:
   your upstream is a single-process server.
 - **`queue_limit` sets how many clients relay can hold.** `max_concurrency +
   queue_limit` is the number of live requests before relay starts refusing;
-  the defaults carry ~2300. Requests over the limit get `429` with a
+  the defaults carry ~10,500. Requests over the limit get `429` with a
   `Retry-After` rather than a wait nobody is still around for.
+- **An endpoint's own `max_concurrency` keeps its queue in relay.** A server
+  sent more than it runs well in parallel queues the rest inside itself, in
+  arrival order, where relay can't put a chat ahead of an eval and its health
+  probes wait too. With a limit, the extra requests wait in relay instead,
+  chats first (`X-GAIFA-Purpose: chat`), background work last
+  (`X-GAIFA-Priority: background`). Set it to what the server handles well:
+  e.g. 16–32 for a llama.cpp server with that many slots.
+- **A probe that fails while the endpoint answers live requests isn't
+  counted.** A busy server queues the probe behind its work; a server that is
+  really gone stops answering requests too, and its next probe counts.
 
-Every launcher starts uvicorn with `--backlog 4096` (a burst waits in the
+relay raises its own open-file limit to the system's hard limit at start
+(a systemd service gets 1024, about 500 streams: each needs two sockets).
+The kernel's `net.core.somaxconn` (4096 by default) caps the listen backlog
+relay asks for (16384). A burst of more new connections than that, arriving
+while the event loop is busy, overflows it: those clients retry after 1 s,
+3 s, …, or see their connection reset (measured: 336 of 10,000 in one run).
+To take 10,000 at once, raise it (as root):
+
+```bash
+sudo sysctl -w net.core.somaxconn=16384
+echo 'net.core.somaxconn = 16384' | sudo tee /etc/sysctl.d/90-relay.conf
+```
+
+Every launcher starts uvicorn with `--backlog 16384` (a burst waits in the
 kernel, not in a 1 s SYN retry) and `--no-access-log` (relay logs each request
 itself; uvicorn's line per request was more work on the event loop).
 

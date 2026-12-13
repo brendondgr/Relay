@@ -8,6 +8,7 @@ served statically from "/".
 """
 
 import asyncio
+import resource
 import signal
 from contextlib import asynccontextmanager
 
@@ -95,9 +96,30 @@ def _close_feed_on_exit(feed: LiveFeed):
     return restore
 
 
+def _raise_fd_limit() -> tuple[int, int]:
+    """Open as many sockets as the system allows.
+
+    Every proxied stream holds two (the client's and the upstream's), and a
+    systemd service starts with a soft limit of 1024 open files: the installed
+    relay could carry ~500 streams before accept() failed with EMFILE. The
+    hard limit is the system's real ceiling, and a process may raise its own
+    soft limit to it. Returns (before, after).
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = hard if hard != resource.RLIM_INFINITY else 1_048_576
+    if soft != resource.RLIM_INFINITY and soft < want:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+            return soft, want
+        except (ValueError, OSError):
+            pass
+    return soft, soft
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = app.state.cfg
+    fd_before, fd_limit = _raise_fd_limit()
     # The pool has to be at least as wide as the admission gate, plus room for
     # the extra calls a single logical request makes (OpenCode does session
     # create -> message -> delete). A pool narrower than the gate turns relay's
@@ -144,7 +166,8 @@ async def lifespan(app: FastAPI):
         app.state.proxy.upstream = AiohttpUpstream(
             pool_max, connect_timeout=cfg.connect_timeout,
             read_timeout=cfg.read_timeout, pool_timeout=cfg.pool_timeout)
-    app.state.live_feed = LiveFeed(app.state.live, app.state.proxy.gate)
+    app.state.live_feed = LiveFeed(app.state.live, app.state.proxy.gate,
+                                   endpoints=app.state.proxy.endpoint_load)
     restore_signals = _close_feed_on_exit(app.state.live_feed)
     app.state.tunnels = TunnelManager(app.state.db, app.state.http)
     app.state.tunnel_sessions = TunnelSessionManager()
@@ -166,7 +189,8 @@ async def lifespan(app: FastAPI):
         "db": str(app.state.cfg.db_path),
         "max_concurrency": cfg.max_concurrency,
         "queue_limit": cfg.queue_limit,
-        "pool_connections": pool_max}})
+        "pool_connections": pool_max,
+        "open_files": fd_limit, "open_files_was": fd_before}})
     # relay has no auth layer, and an agent endpoint runs shell commands and
     # edits files on its host by design. On a non-loopback bind that makes the
     # port a remote shell for anyone who can reach it. Loud, once, at boot —
@@ -224,6 +248,8 @@ def create_app(cfg: Config | None = None,
     # middleware, not ``@app.middleware("http")``: Starlette's BaseHTTPMiddleware
     # pipes every streamed chunk through an extra anyio memory stream and task,
     # which was the largest single cost per SSE event under load.
+    # Added first, so it sits inside CORS (the last added is the outermost).
+    app.add_middleware(v1.V1Shortcut)
     app.add_middleware(DynamicCors, enabled=lambda: app.state.settings.current.allow_cors)
 
     @app.get("/health")
