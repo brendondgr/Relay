@@ -104,3 +104,25 @@ def test_live_routes(client):
         body = b"".join(r.iter_bytes())
     kind, data = _events(body)
     assert kind == "snapshot" and data["in_flight"] == 0
+
+
+async def test_written_totals_move_once_rows_are_on_disk(cfg, oc_cfg):
+    """A dashboard refetches its windowed stats when `written` moves, so it
+    must move only after the rows (and rollups) are committed."""
+    from app.main import create_app
+    from app.services.telemetry import RequestRecord
+
+    app = create_app(cfg, oc_cfg)
+    async with app.router.lifespan_context(app):
+        feed, tw = app.state.live_feed, app.state.telemetry
+        assert feed.snapshot()["written"] == {
+            "requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        tw.submit(RequestRecord(id="r1", ts=1.0, route="chat.completions", stream=True,
+                                ok=True, prompt_tokens=7, completion_tokens=5))
+        tw.submit(RequestRecord(id="r2", ts=1.0, route="chat.completions", stream=False,
+                                ok=False))
+        await tw.flush()
+        assert feed.snapshot()["written"] == {
+            "requests": 2, "errors": 1, "prompt_tokens": 7, "completion_tokens": 5}
+        rows = await app.state.db.aquery("SELECT COUNT(*) AS n FROM requests")
+        assert rows[0]["n"] == 2

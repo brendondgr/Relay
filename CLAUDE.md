@@ -133,7 +133,7 @@ backend changes and `npm run build` + `relay restart` picks up frontend ones.
   (`health.py`, `Router.answering`): busy, not broken. `note_alive` is called
   once per request, at its first byte, never per chunk.
 - **The live feed is not on the request path, and must not be.**
-  `services/live_feed.py` reads `LiveTracker` and the gate on its own 250 ms
+  `services/live_feed.py` reads `LiveTracker` and the gate on its own 100 ms
   clock while someone watches; the proxy never calls it. A long-lived
   response holds up uvicorn's shutdown, so `main._close_feed_on_exit` chains
   uvicorn's SIGTERM/SIGINT handler to end every stream first.

@@ -9,7 +9,7 @@ it off the hot path:
   move counters it already had (``LiveTracker``, ``AdmissionGate``); the feed
   reads them on its own clock.
 - **Bounded, whatever the load.** One publisher task looks at most every
-  ``interval`` (250 ms) and sends only when something changed: at most four
+  ``interval`` (100 ms) and sends only when something changed: at most ten
   messages a second under any number of requests, each serialized once and
   shared by every viewer.
 - **Free when nobody watches.** The publisher runs only while a viewer is
@@ -35,14 +35,18 @@ _PING = b": ping\n\n"
 
 class LiveFeed:
     def __init__(self, live: LiveTracker, gate: AdmissionGate,
-                 interval: float = 0.25, heartbeat: float = 15.0,
+                 interval: float = 0.1, heartbeat: float = 15.0,
                  max_age: float = 600.0,
-                 endpoints: Callable[[], dict] | None = None):
+                 endpoints: Callable[[], dict] | None = None,
+                 totals: Callable[[], dict] | None = None):
         self.live = live
         self.gate = gate
         # endpoint id -> [active, waiting, limit] for endpoints with their own
         # limit (ProxyService.endpoint_load).
         self.endpoints = endpoints or dict
+        # What is written so far (TelemetryWriter.totals): a dashboard re-reads
+        # its windowed stats when these move, instead of on a timer.
+        self.totals = totals or dict
         self.interval = interval
         self.heartbeat = heartbeat
         self.max_age = max_age
@@ -59,14 +63,14 @@ class LiveFeed:
         """What ``GET /admin/stats/live`` returns, and a stream's first event."""
         return {**self.live.snapshot(self.gate.max_concurrency),
                 **self.gate.snapshot(), "requests_total": self.live.requests_total,
-                "endpoints": self.endpoints()}
+                "endpoints": self.endpoints(), "written": self.totals()}
 
     def _state(self) -> dict:
         series = self.live.series
         return {"in_flight": len(self.live.in_flight), "active": self.gate.active,
                 "waiting": self.gate.waiting,
                 "requests_total": self.live.requests_total,
-                "endpoints": self.endpoints(),
+                "endpoints": self.endpoints(), "written": self.totals(),
                 "point": list(series[-1]) if series else None}
 
     async def stream(self) -> AsyncIterator[bytes]:

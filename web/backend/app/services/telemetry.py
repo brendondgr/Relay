@@ -129,6 +129,18 @@ class TelemetryWriter:
         self.written = 0
         self.dropped = 0
         self._last_drop_log = 0.0
+        # Running totals of what is on disk (rollups included), for the
+        # dashboards' live feed: when ``written`` moves, a stats query will see
+        # the new rows, so a dashboard refetches then, not on a timer.
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.errors = 0
+
+    def totals(self) -> dict:
+        """Written since relay started: requests, errors, tokens in and out."""
+        return {"requests": self.written, "errors": self.errors,
+                "prompt_tokens": self.prompt_tokens,
+                "completion_tokens": self.completion_tokens}
 
     def submit(self, record: RequestRecord) -> None:
         try:
@@ -195,6 +207,10 @@ class TelemetryWriter:
                 (HIST_UPSERT, hist_rows),
             ])
             self.written += len(batch)
+            for r in batch:
+                self.prompt_tokens += r.prompt_tokens or 0
+                self.completion_tokens += r.completion_tokens or 0
+                self.errors += not r.ok
             if log.isEnabledFor(logging.DEBUG):
                 for r in batch:
                     log.debug("recorded request", extra={"data": {

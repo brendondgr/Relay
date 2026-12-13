@@ -167,7 +167,8 @@ async def lifespan(app: FastAPI):
             pool_max, connect_timeout=cfg.connect_timeout,
             read_timeout=cfg.read_timeout, pool_timeout=cfg.pool_timeout)
     app.state.live_feed = LiveFeed(app.state.live, app.state.proxy.gate,
-                                   endpoints=app.state.proxy.endpoint_load)
+                                   endpoints=app.state.proxy.endpoint_load,
+                                   totals=app.state.telemetry.totals)
     restore_signals = _close_feed_on_exit(app.state.live_feed)
     app.state.tunnels = TunnelManager(app.state.db, app.state.http)
     app.state.tunnel_sessions = TunnelSessionManager()

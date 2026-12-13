@@ -81,7 +81,7 @@ async def live(request: Request):
 async def live_stream(request: Request):
     """The same numbers as ``/live``, pushed as they change (server-sent
     events): first an ``event: snapshot`` with the whole series, then a
-    ``data:`` message at most every 250 ms while anything moves, each with
+    ``data:`` message at most every 100 ms while anything moves, each with
     ``in_flight``, ``active``, ``waiting``, ``requests_total`` and the newest
     series ``point`` (one a second; a point with the last one's time replaces
     it). See ``services/live_feed.py`` for why this costs the proxy nothing."""

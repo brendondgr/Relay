@@ -288,8 +288,8 @@ In-flight requests are prepended with `state: "streaming"`, live
 | `GET /admin/stats/by-endpoint` | `{dimensions:["endpoint","requests","input","output","errors","share","endpoint_id"], source:[…]}` |
 | `GET /admin/stats/latency` | `{dimensions:["time","ttft_p50","ttft_p95","tps_p50"], source:[…]}` |
 | `GET /admin/stats/recent?limit=90` | `{rows:[RequestRow,…], counts:{all,streaming,done,error}}` |
-| `GET /admin/stats/live` | `{in_flight, max_concurrency, active, waiting, queue_limit, requests_total, endpoints:{<id>:[active,waiting,limit]}, series:[[ts_ms,n],…]}` (`endpoints`: those with their own limit); one point a second (its start, the peak in flight in that second), the last 5 minutes |
-| `GET /admin/stats/live/stream` | server-sent events: `event: snapshot` with the `/live` body, then `data: {in_flight, active, waiting, requests_total, endpoints, point:[ts_ms,n]}` at most every 250 ms while anything changes (a `point` with the last point's time replaces it), and `: ping` when quiet. Ends after 10 minutes (`retry: 2000`, so `EventSource` reconnects) and at once when relay stops |
+| `GET /admin/stats/live` | `{in_flight, max_concurrency, active, waiting, queue_limit, requests_total, endpoints:{<id>:[active,waiting,limit]}, written:{…}, series:[[ts_ms,n],…]}` (`endpoints`: those with their own limit); one point a second (its start, the peak in flight in that second), the last 5 minutes |
+| `GET /admin/stats/live/stream` | server-sent events: `event: snapshot` with the `/live` body, then `data: {in_flight, active, waiting, requests_total, endpoints, written:{requests, errors, prompt_tokens, completion_tokens}, point:[ts_ms,n]}` at most every 100 ms while anything changes (`written`: totals on disk since relay started; when they move, the windowed stats have new rows) (a `point` with the last point's time replaces it), and `: ping` when quiet. Ends after 10 minutes (`retry: 2000`, so `EventSource` reconnects) and at once when relay stops |
 
 Percentiles in `summary` are exact (computed from raw rows) for spans up to
 ~24h and approximate (from stored histograms) for wider spans — see
