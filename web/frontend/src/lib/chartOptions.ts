@@ -107,6 +107,11 @@ export function volumeTokensOption(
 
 /** Live concurrency: a step line over a window that ends at `now`.
  *
+ * The x-axis counts back from now (-60s … now, or -5m … now) at fixed steps,
+ * not clock times: clock labels were as wide as the gap between them in a
+ * narrow panel, overlapped, and slid as the window moved. These are short and
+ * stay put; the tooltip gives the clock time.
+ *
  * The y-axis fits what is in flight (at least 0–4) instead of always running
  * to the slot limit: a few chats against a limit of 256 drew a flat line on
  * the floor that never seemed to move. The limit is drawn only once traffic
@@ -116,23 +121,32 @@ export function concurrencyOption(
   series: [number, number][], maxConcurrency: number, now: number, windowMs: number,
 ): EChartsCoreOption {
   const A = axis();
-  const from = now - windowMs;
-  const shown = series.filter(p => p[0] >= from - 1000);
+  const span = windowMs / 1000;
+  const minutes = span > 120;
+  const shown = series.filter(p => p[0] >= now - windowMs - 1000);
   const last = series.length ? series[series.length - 1]![1] : 0;
-  const data = [...shown, [now, last] as [number, number]];
-  const peak = Math.max(0, ...data.map(p => p[1]));
+  const data = [...shown, [now, last] as [number, number]]
+    .map(([t, n]) => [Math.max(-span, (t - now) / 1000), n]);
+  const peak = Math.max(0, ...data.map(p => p[1]!));
   const top = Math.max(4, Math.ceil(peak * 1.25));
   const nearLimit = top >= maxConcurrency * 0.5;
+  const clock = (ago: number) => new Date(now + ago * 1000).toLocaleTimeString([], { hour12: false });
   return {
     animation: false,
-    grid: { left: 34, right: 8, top: 12, bottom: 22 },
-    tooltip: tooltip(),
+    grid: { left: 34, right: 16, top: 12, bottom: 22 },
+    tooltip: {
+      ...tooltip(),
+      formatter: (ps: { value: [number, number] }[]) => {
+        const [ago, n] = ps[0]!.value;
+        return `${clock(ago)}<br/><b>${n}</b> in flight`;
+      },
+    },
     xAxis: {
-      type: 'time', ...A, splitLine: { show: false }, min: from, max: now,
-      minInterval: windowMs > 120_000 ? 60_000 : 15_000,
+      type: 'value', ...A, splitLine: { show: false },
+      min: -span, max: 0, interval: minutes ? 60 : 15,
       axisLabel: {
         ...A.axisLabel, hideOverlap: true,
-        formatter: windowMs > 120_000 ? '{HH}:{mm}' : '{HH}:{mm}:{ss}',
+        formatter: (v: number) => (v === 0 ? 'now' : minutes ? `${v / 60}m` : `${v}s`),
       },
     },
     yAxis: {
@@ -145,7 +159,7 @@ export function concurrencyOption(
       areaStyle: { color: 'rgba(255,178,36,.12)' },
       markLine: nearLimit ? {
         silent: true, symbol: 'none',
-        label: { color: C.red, fontSize: 9, fontFamily: 'JetBrains Mono', formatter: 'limit' },
+        label: { color: C.red, fontSize: 9, fontFamily: 'JetBrains Mono', formatter: 'limit', position: 'insideStartTop' },
         lineStyle: { color: C.red, type: 'dashed', width: 1 },
         data: [{ yAxis: maxConcurrency }],
       } : undefined,

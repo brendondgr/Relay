@@ -54,21 +54,24 @@ export default function LiveConcurrency({ live, streaming, card, title }: Props)
 
   return (
     <div style={card}>
+      {/* Each group stays on one line; in a narrow panel the groups wrap as a
+          whole instead of breaking "live" or "max" onto lines of their own. */}
       <div style={{
         display: 'flex', alignItems: 'baseline', justifyContent: 'space-between',
-        marginBottom: 4, gap: 8,
+        flexWrap: 'wrap', columnGap: 8, rowGap: 2, marginBottom: 4,
       }}>
-        <span style={title}>
+        <span style={{ ...title, whiteSpace: 'nowrap' }}>
           Concurrency ·{' '}
           <span style={{ color: streaming ? C.green : C.textDim }}>
             {streaming ? 'live' : 'polling'}
           </span>
         </span>
-        <span style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-          <span style={{ font: `700 15px ${MONO}`, color: ACCENT }}>
+        <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, whiteSpace: 'nowrap' }}>
+          <span style={{ font: `700 15px ${MONO}`, color: ACCENT }}
+            title={`${live?.in_flight ?? 0} in flight of ${live?.max_concurrency ?? '—'} slots`}>
             {live?.in_flight ?? 0}
             <span style={{ font: `400 10px ${MONO}`, color: C.textDim }}>
-              {' '}/ {live?.max_concurrency ?? '—'} max
+              {' '}/ {live?.max_concurrency ?? '—'}
               {live?.waiting ? ` · ${live.waiting} waiting` : ''}
             </span>
           </span>
