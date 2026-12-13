@@ -40,7 +40,7 @@ export default function App() {
 
   const { data: endpoints, refresh: refreshEndpoints } =
     usePoll(() => api.endpoints(), 5000);
-  const { data: live } = useLive();
+  const { data: live, streaming } = useLive();
   const { data: proxyInfo } = usePoll(() => api.proxyInfo(), 30000);
 
   const eps = endpoints ?? [];
@@ -212,7 +212,7 @@ export default function App() {
 
         {/* content */}
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
-          {screen === 'dash' && <Dashboard live={live} endpoints={eps} />}
+          {screen === 'dash' && <Dashboard live={live} streaming={streaming} endpoints={eps} />}
           {screen === 'req' && <Requests />}
           {screen === 'eps' && (
             <Endpoints endpoints={eps} swapping={swapping}

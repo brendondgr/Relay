@@ -1,12 +1,17 @@
 /** Dashboard screen: range/layout controls, KPI row, chart grid, endpoint
- * breakdown. 1:1 structural port of the prototype; every value is live. */
+ * breakdown. 1:1 structural port of the prototype; every value is live.
+ *
+ * Keeping up (relay-performance 7): the windowed charts are re-read when the
+ * relay has written new requests (the live feed's `written`), throttled per
+ * range, not on a blind timer; the KPI tiles add what was written since their
+ * last read, so they tick at once; a range switch shows a spinner over the
+ * dimmed old charts until the new range answers. */
 
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
-import { usePoll } from '../../hooks/usePoll';
+import { useStats } from '../../hooks/useStats';
 import { api } from '../../lib/api';
 import {
-  concurrencyOption,
   dailyOption,
   hourOfDayOption,
   volumeTokensOption,
@@ -20,15 +25,25 @@ import type {
   LiveSnapshot,
   RangeId,
   RangeSel,
+  SummaryOut,
+  WrittenTotals,
 } from '../../lib/types';
 import EChart from '../EChart';
+import LiveConcurrency from '../LiveConcurrency';
 
 type LayoutId = 'A' | 'C';
 
 interface Props {
   live: LiveSnapshot | null;
+  streaming: boolean;
   endpoints: EndpointOut[];
 }
+
+/** How soon a chart is re-read after new rows land, per range: the short
+ * ranges move most visibly, the long ones are summed over days anyway. */
+const MIN_GAP: Record<RangeId, number> = {
+  '1h': 1000, '24h': 1500, '7d': 3000, '30d': 3000, '1y': 5000, custom: 3000,
+};
 
 const RANGES: [RangeId, string][] = [
   ['1h', '1H live'], ['24h', '24H'], ['7d', '7D'], ['30d', '30D'],
@@ -63,7 +78,7 @@ const GRAN: Record<RangeId, Record<DetailLevel, string>> = {
 const isoDay = (offsetDays: number): string =>
   new Date(Date.now() - offsetDays * 864e5).toISOString().slice(0, 10);
 
-export default function Dashboard({ live, endpoints }: Props) {
+export default function Dashboard({ live, streaming, endpoints }: Props) {
   const [rangeId, setRangeId] = useState<RangeId>('24h');
   const [detail, setDetailState] = useState<DetailLevel>('summary');
   const [layout, setLayout] = useState<LayoutId>('A');
@@ -79,32 +94,46 @@ export default function Dashboard({ live, endpoints }: Props) {
     };
   }, [rangeId, customFrom, customTo]);
   const rangeKey = `${rangeId}:${customFrom}:${customTo}`;
-  const statsInterval = rangeId === '1h' ? 2500 : 5000;
+  const rangeLabel = RANGES.find(([id]) => id === rangeId)?.[1] ?? rangeId;
+  // A custom range that ended in the past never changes: no live re-reads.
+  const reachesNow = rangeId !== 'custom' || (range.to ?? 0) * 1000 >= Date.now();
+  const version = reachesNow ? live?.written?.requests ?? null : null;
+  const cadence = { version, minGapMs: MIN_GAP[rangeId], safetyMs: rangeId === '1h' ? 15000 : 60000 };
 
-  const { data: summary } = usePoll(
-    () => api.summary(range), statsInterval, [rangeKey]);
-  const { data: volume } = usePoll(
-    () => api.volume(range, detail), statsInterval, [rangeKey, detail]);
-  const { data: tokens } = usePoll(
-    () => api.tokensTimeseries(range, detail), statsInterval,
-    [rangeKey, detail]);
-  const { data: byHour } = usePoll(
-    () => api.tokensByHour({ id: '30d' }), 15000);
+  const summaryQ = useStats(() => api.summary(range), rangeKey, cadence);
+  const volumeQ = useStats(() => api.volume(range, detail), `${rangeKey}:${detail}`, cadence);
+  const tokensQ = useStats(() => api.tokensTimeseries(range, detail), `${rangeKey}:${detail}`, cadence);
+  const byHourQ = useStats(() => api.tokensByHour({ id: '30d' }), 'hod',
+    { version: live?.written?.requests ?? null, minGapMs: 5000, safetyMs: 60000 });
   const dailyRange: RangeSel =
     rangeId === '30d' || rangeId === '1y' || rangeId === 'custom'
       ? range : { id: '7d' };
-  const { data: byDay } = usePoll(
-    () => api.tokensByDay(dailyRange), statsInterval, [rangeKey]);
-  const { data: byEndpoint } = usePoll(
-    () => api.byEndpoint(range), 10000, [rangeKey]);
+  const dailyKey = dailyRange.id === '7d' ? '7d' : rangeKey;
+  const byDayQ = useStats(() => api.tokensByDay(dailyRange), dailyKey,
+    { ...cadence, minGapMs: Math.max(2000, MIN_GAP[rangeId]) });
+  const byEndpointQ = useStats(() => api.byEndpoint(range), rangeKey,
+    { ...cadence, minGapMs: Math.max(3000, MIN_GAP[rangeId]) });
+  const summary = summaryQ.data, volume = volumeQ.data, tokens = tokensQ.data;
+  const byHour = byHourQ.data, byDay = byDayQ.data, byEndpoint = byEndpointQ.data;
+
+  // KPI tiles tick the moment rows are written: the summary plus what was
+  // written since it arrived. Measured at arrival, so a request is never
+  // counted twice; at worst it shows a moment late, at the next re-read.
+  const writtenAt = useRef<{ s: SummaryOut | null; w: WrittenTotals | null }>({ s: null, w: null });
+  useEffect(() => {
+    writtenAt.current = { s: summary, w: live?.written ?? null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [summary]);
+  const since = (k: keyof WrittenTotals): number => {
+    const base = writtenAt.current.w, now = live?.written;
+    return reachesNow && base && now && writtenAt.current.s === summary
+      ? Math.max(0, now[k] - base[k]) : 0;
+  };
 
   const comboOpt = useMemo(
     () => (volume && tokens
       ? volumeTokensOption(volume, tokens, rangeId) : null),
     [volume, tokens, rangeId]);
-  const concOpt = useMemo(
-    () => (live ? concurrencyOption(live.series, live.max_concurrency) : null),
-    [live]);
   const hodOpt = useMemo(
     () => (byHour ? hourOfDayOption(byHour) : null), [byHour]);
   const dailyOpt = useMemo(
@@ -131,20 +160,21 @@ export default function Dashboard({ live, endpoints }: Props) {
   };
 
   // KPI row from the live summary
-  const errRate = summary && summary.requests
-    ? (summary.error_rate * 100).toFixed(2) + '% rate' : '—';
+  const reqs = summary ? summary.requests + since('requests') : undefined;
+  const errs = summary ? summary.errors + since('errors') : undefined;
+  const errRate = reqs ? ((errs ?? 0) / reqs * 100).toFixed(2) + '% rate' : '—';
   const kpis: [string, string, string, string][] = [
-    ['Requests', fmt(summary?.requests), 'over range', C.text],
-    ['Tokens in', fmt(summary?.prompt_tokens), 'prompt', C.cyan],
-    ['Tokens out', fmt(summary?.completion_tokens), 'completion', ACCENT],
+    ['Requests', fmt(reqs), 'over range', C.text],
+    ['Tokens in', fmt(summary ? summary.prompt_tokens + since('prompt_tokens') : undefined), 'prompt', C.cyan],
+    ['Tokens out', fmt(summary ? summary.completion_tokens + since('completion_tokens') : undefined), 'completion', ACCENT],
     ['Avg tok/s', summary?.tokens_per_sec.p50 != null
       ? String(Math.round(summary.tokens_per_sec.p50)) : '—',
      'generation', C.text],
     ['p95 latency', summary?.latency_ms.p95 != null
       ? (summary.latency_ms.p95 / 1000).toFixed(2) + 's' : '—',
      'end-to-end', C.text],
-    ['Errors', String(summary?.errors ?? '—'), errRate,
-     (summary?.errors ?? 0) > 0 ? C.red : C.green],
+    ['Errors', String(errs ?? '—'), errRate,
+     (errs ?? 0) > 0 ? C.red : C.green],
   ];
 
   // by-endpoint breakdown rows (dims: endpoint, requests, input, output,
@@ -257,7 +287,8 @@ export default function Dashboard({ live, endpoints }: Props) {
             }}>{label}</span>
             <span style={{
               font: `700 ${compact ? 17 : 20}px ${MONO}`, color,
-            }}>{value}</span>
+              opacity: summaryQ.loading ? 0.35 : 1, transition: 'opacity .15s',
+            }}>{summaryQ.loading && !summary ? '…' : value}</span>
             <span style={{ font: `400 10.5px ${MONO}`, color: C.textDim }}>{sub}</span>
           </div>
         ))}
@@ -278,27 +309,14 @@ export default function Dashboard({ live, endpoints }: Props) {
                 {GRAN[rangeId][detail]} · drag to zoom
               </span>
             </div>
-            <EChart option={comboOpt} />
+            <EChart option={comboOpt} loading={volumeQ.loading || tokensQ.loading}
+              error={volumeQ.error || tokensQ.error}
+              loadingLabel={`Loading ${rangeLabel}…`} resetKey={`${rangeKey}:${detail}`} />
           </div>
         </div>
 
         <div style={pstyle('conc')}>
-          <div style={panelCard}>
-            <div style={{
-              display: 'flex', alignItems: 'baseline',
-              justifyContent: 'space-between', marginBottom: 4,
-            }}>
-              <span style={panelTitle}>Concurrency · live</span>
-              <span style={{ font: `700 15px ${MONO}`, color: ACCENT }}>
-                {live?.in_flight ?? 0}
-                <span style={{ font: `400 10px ${MONO}`, color: C.textDim }}>
-                  {' '}/ {live?.max_concurrency ?? 18} max
-                  {live?.waiting ? ` · ${live.waiting} waiting` : ''}
-                </span>
-              </span>
-            </div>
-            <EChart option={concOpt} />
-          </div>
+          <LiveConcurrency live={live} streaming={streaming} card={panelCard} title={panelTitle} />
         </div>
 
         <div style={pstyle('hod')}>
@@ -306,14 +324,15 @@ export default function Dashboard({ live, endpoints }: Props) {
             <span style={{ ...panelTitle, marginBottom: 4 }}>
               Tokens by hour of day
             </span>
-            <EChart option={hodOpt} />
+            <EChart option={hodOpt} loading={byHourQ.loading} error={byHourQ.error} />
           </div>
         </div>
 
         <div style={pstyle('daily')}>
           <div style={panelCard}>
             <span style={{ ...panelTitle, marginBottom: 4 }}>{dailyTitle}</span>
-            <EChart option={dailyOpt} />
+            <EChart option={dailyOpt} loading={byDayQ.loading} error={byDayQ.error}
+              loadingLabel={`Loading ${dailyRange.id === '7d' ? '7D' : rangeLabel}…`} resetKey={dailyKey} />
           </div>
         </div>
 
@@ -323,10 +342,11 @@ export default function Dashboard({ live, endpoints }: Props) {
             <div style={{
               display: 'flex', flexDirection: 'column', gap: 11,
               overflowY: 'auto',
+              opacity: byEndpointQ.loading && byEndpoint ? 0.35 : 1, transition: 'opacity .15s',
             }}>
               {breakRows.length === 0 && (
                 <span style={{ font: `400 11px ${SANS}`, color: C.textDim }}>
-                  no traffic in range
+                  {byEndpointQ.loading ? `loading ${rangeLabel}…` : 'no traffic in range'}
                 </span>
               )}
               {breakRows.map((b) => (

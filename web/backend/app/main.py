@@ -281,8 +281,24 @@ def _mount_static_dashboard(app: FastAPI, cfg: Config) -> None:
         return
     from fastapi.staticfiles import StaticFiles
 
+    class DashboardFiles(StaticFiles):
+        """The built dashboard, with cache headers that follow a rebuild.
+
+        Without any, a browser may reuse a stale ``index.html`` (heuristic
+        caching off Last-Modified) and run the previous build's code after an
+        update. The page is revalidated on every load (an unchanged one is a
+        304); ``_astro/`` files carry a content hash in their name, so they
+        can be kept for good."""
+
+        def file_response(self, full_path, stat_result, scope, status_code=200):
+            resp = super().file_response(full_path, stat_result, scope, status_code)
+            immutable = "/_astro/" in str(full_path).replace("\\", "/")
+            resp.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable" if immutable else "no-cache")
+            return resp
+
     app.mount(
-        "/", StaticFiles(directory=cfg.frontend_dist, html=True), name="dashboard"
+        "/", DashboardFiles(directory=cfg.frontend_dist, html=True), name="dashboard"
     )
     log.info("serving dashboard", extra={"data": {"path": str(cfg.frontend_dist)}})
 

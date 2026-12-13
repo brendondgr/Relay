@@ -105,36 +105,50 @@ export function volumeTokensOption(
   };
 }
 
-/** Live concurrency: step line over time with the burst mark line. */
+/** Live concurrency: a step line over a window that ends at `now`.
+ *
+ * The y-axis fits what is in flight (at least 0–4) instead of always running
+ * to the slot limit: a few chats against a limit of 256 drew a flat line on
+ * the floor that never seemed to move. The limit is drawn only once traffic
+ * gets within reach of it. The last value is carried to `now`, so the line
+ * keeps moving with the clock between changes. */
 export function concurrencyOption(
-  series: [number, number][], maxConcurrency: number,
+  series: [number, number][], maxConcurrency: number, now: number, windowMs: number,
 ): EChartsCoreOption {
   const A = axis();
+  const from = now - windowMs;
+  const shown = series.filter(p => p[0] >= from - 1000);
+  const last = series.length ? series[series.length - 1]![1] : 0;
+  const data = [...shown, [now, last] as [number, number]];
+  const peak = Math.max(0, ...data.map(p => p[1]));
+  const top = Math.max(4, Math.ceil(peak * 1.25));
+  const nearLimit = top >= maxConcurrency * 0.5;
   return {
     animation: false,
     grid: { left: 34, right: 8, top: 12, bottom: 22 },
     tooltip: tooltip(),
-    // One point a second over five minutes: minute ticks, and labels that
-    // would overlap are dropped rather than drawn on top of each other.
     xAxis: {
-      type: 'time', ...A, splitLine: { show: false }, minInterval: 60_000,
-      axisLabel: { ...A.axisLabel, hideOverlap: true, formatter: '{HH}:{mm}' },
+      type: 'time', ...A, splitLine: { show: false }, min: from, max: now,
+      minInterval: windowMs > 120_000 ? 60_000 : 15_000,
+      axisLabel: {
+        ...A.axisLabel, hideOverlap: true,
+        formatter: windowMs > 120_000 ? '{HH}:{mm}' : '{HH}:{mm}:{ss}',
+      },
     },
-    // In flight counts queued requests too, so it can pass the slot count.
     yAxis: {
-      type: 'value', ...A,
-      max: (v: { max: number }) => Math.max(v.max, maxConcurrency),
+      type: 'value', ...A, minInterval: 1,
+      max: nearLimit ? Math.max(top, maxConcurrency) : top,
     },
     series: [{
-      type: 'line', data: series, showSymbol: false, step: 'end',
+      type: 'line', data, showSymbol: false, step: 'end',
       lineStyle: { color: ACCENT, width: 1.5 },
       areaStyle: { color: 'rgba(255,178,36,.12)' },
-      markLine: {
+      markLine: nearLimit ? {
         silent: true, symbol: 'none',
-        label: { color: C.red, fontSize: 9, fontFamily: 'JetBrains Mono' },
+        label: { color: C.red, fontSize: 9, fontFamily: 'JetBrains Mono', formatter: 'limit' },
         lineStyle: { color: C.red, type: 'dashed', width: 1 },
-        data: [{ yAxis: Math.round(maxConcurrency * 8 / 9), name: 'burst' }],
-      },
+        data: [{ yAxis: maxConcurrency }],
+      } : undefined,
     }],
   };
 }

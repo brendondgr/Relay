@@ -1,5 +1,5 @@
 /** Live concurrency, pushed: `GET /admin/stats/live/stream` (server-sent
- * events, at most 4 a second while anything moves; backend
+ * events, at most 10 a second while anything moves; backend
  * services/live_feed.py). The first event is a full snapshot; each later one
  * carries the counters and the newest one-second series point, which
  * replaces the last point when it has the same time.
@@ -28,7 +28,8 @@ export function applyUpdate(prev: LiveSnapshot, u: LiveUpdate): LiveSnapshot {
   }
   return {
     ...prev, in_flight: u.in_flight, active: u.active, waiting: u.waiting,
-    requests_total: u.requests_total, endpoints: u.endpoints ?? prev.endpoints, series,
+    requests_total: u.requests_total, endpoints: u.endpoints ?? prev.endpoints,
+    written: u.written ?? prev.written, series,
   };
 }
 

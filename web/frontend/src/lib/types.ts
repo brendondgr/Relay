@@ -227,6 +227,16 @@ export interface LiveSnapshot {
   series: [number, number][];
   /** Endpoints with their own limit: id -> [active, waiting, limit]. */
   endpoints?: Record<string, [number, number, number]>;
+  /** Written to the database since the relay started (rollups included):
+   * when these move, the windowed stats have new rows. */
+  written?: WrittenTotals;
+}
+
+export interface WrittenTotals {
+  requests: number;
+  errors: number;
+  prompt_tokens: number;
+  completion_tokens: number;
 }
 
 /** A message on `GET /admin/stats/live/stream` after its `snapshot` event. */
@@ -236,6 +246,7 @@ export interface LiveUpdate {
   waiting: number;
   requests_total: number;
   endpoints?: Record<string, [number, number, number]>;
+  written?: WrittenTotals;
   /** The newest series point; replaces the last one when the time matches. */
   point: [number, number] | null;
 }
